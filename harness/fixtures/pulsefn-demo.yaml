@@ -1,0 +1,68 @@
+# PulseFn Harness Fixture: Dual-Mode FaaS & Isolation Reference
+# Spec: specs/modules/pulsefn-faas.spec.md
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: pulsefn-workloads-quota
+  namespace: pulsefn-workloads
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 4Gi
+    limits.cpu: "8"
+    limits.memory: 8Gi
+    pods: "50"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: pulsefn-workload-low
+value: 100
+globalDefault: false
+description: "Low priority class for PulseFn FaaS workloads to prevent preempting core services."
+---
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: sync-http-probe
+  namespace: pulsefn-workloads
+  labels:
+    mcp.pulsefn.dev/enabled: "true"
+    mcp.pulsefn.dev/tool: "ping"
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/min-scale: "0"
+        autoscaling.knative.dev/max-scale: "10"
+    spec:
+      priorityClassName: pulsefn-workload-low
+      containers:
+        - image: pulsefn/sync-http-probe:latest
+          ports:
+            - containerPort: 8080
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: async-job-probe
+  namespace: pulsefn-workloads
+spec:
+  jobTargetRef:
+    backoffLimit: 2
+    activeDeadlineSeconds: 300
+    template:
+      spec:
+        priorityClassName: pulsefn-workload-low
+        restartPolicy: Never
+        containers:
+          - name: runner
+            image: pulsefn/async-job-probe:latest
+  maxReplicaCount: 5
+  triggers:
+    - type: nats-jetstream
+      metadata:
+        natsServerMonitoringEndpoint: "nats.pulsefn-system:8222"
+        stream: "pulsefn-jobs"
+        consumer: "async-job-probe"

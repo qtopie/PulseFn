@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Harness runner: pulsefn
+# Validates PulseFn spec scenarios in sandbox mode (no live cluster required):
+#   1. Fixture & module structure check
+#   2. Terraform validate on terraform/environments/pulsefn-local
+#   3. Go unit tests (pkg/pulsefn, cmd/mcp-gateway, cmd/pulsefn, examples)
+# =============================================================================
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TF_DIR="${REPO_ROOT}/terraform/environments/pulsefn-local"
+FIXTURE="${REPO_ROOT}/harness/fixtures/pulsefn-demo.yaml"
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+pass() { echo -e "${GREEN}[HARNESS-PASS]${NC} $1"; }
+fail() { echo -e "${RED}[HARNESS-FAIL]${NC} $1"; exit 1; }
+info() { echo -e "${YELLOW}[HARNESS-INFO]${NC} $1"; }
+
+# 1. Fixture check
+[ -f "${FIXTURE}" ] || fail "Missing fixture: ${FIXTURE}"
+pass "PulseFn fixture exists"
+
+# 2. Terraform module & environment validation
+for f in \
+  "${REPO_ROOT}/terraform/modules/pulsefn-function/main.tf" \
+  "${REPO_ROOT}/terraform/modules/pulsefn-function/variables.tf" \
+  "${REPO_ROOT}/terraform/modules/pulsefn-function/outputs.tf" \
+  "${TF_DIR}/main.tf" \
+  "${TF_DIR}/variables.tf" \
+  "${TF_DIR}/outputs.tf"; do
+  [ -f "$f" ] || fail "Missing required Terraform file: $f"
+done
+pass "PulseFn Terraform module structure complete"
+
+if command -v terraform >/dev/null 2>&1; then
+  info "Running terraform init & validate in ${TF_DIR}..."
+  cd "${TF_DIR}"
+  terraform init -input=false -backend=false >/dev/null
+  VALIDATE_OUTPUT=$(terraform validate -json 2>&1)
+  VALID=$(echo "${VALIDATE_OUTPUT}" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('valid','false'))")
+  if [ "${VALID}" = "True" ]; then
+    pass "PulseFn terraform validate passed"
+  else
+    echo "${VALIDATE_OUTPUT}"
+    fail "PulseFn terraform validate failed"
+  fi
+  cd "${REPO_ROOT}"
+fi
+
+# 3. Go unit tests
+if [ -f "${REPO_ROOT}/go.mod" ] && command -v go >/dev/null 2>&1; then
+  info "Running Go tests for PulseFn..."
+  cd "${REPO_ROOT}"
+  go test -race ./...
+  pass "PulseFn Go unit tests passed"
+fi
+
+echo ""
+echo "========================================"
+echo -e "${GREEN}Harness: All PulseFn checks passed${NC}"
+echo "========================================"
