@@ -29,6 +29,12 @@ variable "image" {
   type        = string
 }
 
+variable "image_pull_policy" {
+  description = "Container image pull policy (IfNotPresent, Always, Never)"
+  type        = string
+  default     = "IfNotPresent"
+}
+
 variable "port" {
   description = "HTTP container port (used when mode = 'sync')"
   type        = number
@@ -131,6 +137,24 @@ variable "async_triggers" {
   type = list(object({
     type     = string
     metadata = map(string)
+    authenticationRef = optional(object({
+      name = string
+    }))
   }))
   default = []
+}
+
+variable "dapr" {
+  description = "Optional Dapr sidecar opt-in configuration (disabled by default for zero sidecar overhead)"
+  type = object({
+    enabled            = optional(bool, false)
+    app_id             = optional(string, "")
+    app_port           = optional(number, 0)
+    app_protocol       = optional(string, "http")
+    log_level          = optional(string, "info")
+    enable_api_logging = optional(bool, false)
+  })
+  default = {
+    enabled = false
+  }
 }

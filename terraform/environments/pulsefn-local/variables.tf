@@ -36,6 +36,9 @@ variable "functions" {
     async_triggers = optional(list(object({
       type     = string
       metadata = map(string)
+      authenticationRef = optional(object({
+        name = string
+      }))
     })), [])
   }))
   default = {

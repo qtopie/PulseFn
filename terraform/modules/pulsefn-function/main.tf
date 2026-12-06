@@ -39,6 +39,19 @@ locals {
     length(var.node_selector) > 0 ? { nodeSelector = var.node_selector } : {},
     length(var.tolerations) > 0 ? { tolerations = var.tolerations } : {}
   )
+
+  dapr_app_port = var.dapr.app_port > 0 ? var.dapr.app_port : (var.mode == "sync" ? var.port : 0)
+
+  dapr_annotations = var.dapr.enabled ? merge(
+    {
+      "dapr.io/enabled"            = "true"
+      "dapr.io/app-id"             = var.dapr.app_id != "" ? var.dapr.app_id : var.name
+      "dapr.io/app-protocol"       = var.dapr.app_protocol
+      "dapr.io/log-level"          = var.dapr.log_level
+      "dapr.io/enable-api-logging" = tostring(var.dapr.enable_api_logging)
+    },
+    local.dapr_app_port > 0 ? { "dapr.io/app-port" = tostring(local.dapr_app_port) } : {}
+  ) : {}
 }
 
 resource "kubernetes_manifest" "knative_service" {
@@ -57,32 +70,38 @@ resource "kubernetes_manifest" "knative_service" {
     spec = {
       template = {
         metadata = {
-          annotations = {
-            "autoscaling.knative.dev/min-scale" = tostring(var.min_scale)
-            "autoscaling.knative.dev/max-scale" = tostring(var.max_scale)
-            "autoscaling.knative.dev/target"    = tostring(var.target_concurrency)
-          }
+          annotations = merge(
+            {
+              "autoscaling.knative.dev/min-scale" = tostring(var.min_scale)
+              "autoscaling.knative.dev/max-scale" = tostring(var.max_scale)
+              "autoscaling.knative.dev/target"    = tostring(var.target_concurrency)
+            },
+            local.dapr_annotations
+          )
         }
         spec = merge(
           local.pod_scheduling,
           {
             timeoutSeconds = var.timeout_seconds
             containers = [
-              {
-                image = var.image
-                ports = [{ containerPort = var.port }]
-                env   = local.env_list
-                resources = {
-                  requests = {
-                    cpu    = var.resources_requests_cpu
-                    memory = var.resources_requests_memory
+              merge(
+                {
+                  image           = var.image
+                  imagePullPolicy = var.image_pull_policy
+                  ports           = [{ containerPort = var.port }]
+                  resources = {
+                    requests = {
+                      cpu    = var.resources_requests_cpu
+                      memory = var.resources_requests_memory
+                    }
+                    limits = {
+                      cpu    = var.resources_limits_cpu
+                      memory = var.resources_limits_memory
+                    }
                   }
-                  limits = {
-                    cpu    = var.resources_limits_cpu
-                    memory = var.resources_limits_memory
-                  }
-                }
-              }
+                },
+                length(local.env_list) > 0 ? { env = local.env_list } : {}
+              )
             ]
           }
         )
@@ -118,35 +137,49 @@ resource "kubernetes_manifest" "keda_scaled_job" {
         backoffLimit          = var.async_backoff_limit
         activeDeadlineSeconds = var.timeout_seconds
         template = {
-          metadata = {
-            labels = local.base_labels
-          }
+          metadata = merge(
+            {
+              labels = local.base_labels
+            },
+            length(local.dapr_annotations) > 0 ? { annotations = local.dapr_annotations } : {}
+          )
           spec = merge(
             local.pod_scheduling,
             {
               restartPolicy = "Never"
               containers = [
-                {
-                  name  = "runner"
-                  image = var.image
-                  env   = local.env_list
-                  resources = {
-                    requests = {
-                      cpu    = var.resources_requests_cpu
-                      memory = var.resources_requests_memory
+                merge(
+                  {
+                    name            = "runner"
+                    image           = var.image
+                    imagePullPolicy = var.image_pull_policy
+                    resources = {
+                      requests = {
+                        cpu    = var.resources_requests_cpu
+                        memory = var.resources_requests_memory
+                      }
+                      limits = {
+                        cpu    = var.resources_limits_cpu
+                        memory = var.resources_limits_memory
+                      }
                     }
-                    limits = {
-                      cpu    = var.resources_limits_cpu
-                      memory = var.resources_limits_memory
-                    }
-                  }
-                }
+                  },
+                  length(local.env_list) > 0 ? { env = local.env_list } : {}
+                )
               ]
             }
           )
         }
       }
-      triggers = var.async_triggers
+      triggers = [
+        for t in var.async_triggers : merge(
+          {
+            type     = t.type
+            metadata = t.metadata
+          },
+          t.authenticationRef != null ? { authenticationRef = t.authenticationRef } : {}
+        )
+      ]
     }
   }
 }

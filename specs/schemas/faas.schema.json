@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pulsefn.dev/schemas/faas.schema.json",
+  "title": "PulseFn Function Manifest",
+  "description": "Thin developer-facing manifest (faas.json / f.yml) for PulseFn sync (Knative) and async (KEDA) functions.",
+  "type": "object",
+  "required": ["name", "image"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference for IDE validation."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "description": "Function name (valid Kubernetes DNS label)."
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["sync", "async"],
+      "description": "Optional explicit execution mode. Inferred from triggers if omitted (defaults to 'sync')."
+    },
+    "image": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Standard OCI container image."
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 8080,
+      "description": "HTTP container port (sync mode)."
+    },
+    "min_scale": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "max_scale": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 10
+    },
+    "target_concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 10,
+      "description": "Target concurrent requests per pod (sync mode)."
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 300
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "runtime_class_name": {
+      "type": "string",
+      "description": "Optional Kubernetes RuntimeClass (e.g. 'gvisor', 'kata')."
+    },
+    "node_selector": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "triggers": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Declarative triggers. Sync triggers (http, cloudevents) cannot be mixed with async queue/stream triggers (sqs, keda) in the same function.",
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["http", "cloudevents", "sqs", "keda"],
+            "description": "Trigger type."
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "HTTP port override for 'http' trigger."
+          },
+          "broker": {
+            "type": "string",
+            "description": "Knative Eventing Broker name for 'cloudevents' trigger."
+          },
+          "filter": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "CloudEvents attribute filters (e.g. type, source)."
+          },
+          "queue_url": {
+            "type": "string",
+            "description": "AWS SQS Queue URL for 'sqs' trigger."
+          },
+          "aws_region": {
+            "type": "string",
+            "description": "AWS region for 'sqs' trigger."
+          },
+          "queue_length": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 5,
+            "description": "Target SQS queue length per ScaledJob replica."
+          },
+          "keda_type": {
+            "type": "string",
+            "description": "Raw KEDA scaler type when type='keda' (e.g. 'nats-jetstream', 'kafka')."
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Additional KEDA trigger metadata."
+          },
+          "auth_ref": {
+            "type": "string",
+            "description": "Name of KEDA TriggerAuthentication / ClusterTriggerAuthentication resource (no raw secrets)."
+          }
+        }
+      }
+    }
+  }
+}

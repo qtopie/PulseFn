@@ -1,0 +1,64 @@
+# PulseFn Harness Fixture: Dapr Opt-in & AWS Lambda Adapter Reference
+# Spec: specs/modules/pulsefn-dapr-lambda.spec.md
+---
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: fn-plain
+  namespace: pulsefn-workloads
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/min-scale: "0"
+        autoscaling.knative.dev/max-scale: "10"
+    spec:
+      containers:
+        - image: pulsefn/sync-http-probe:latest
+          ports:
+            - containerPort: 8080
+---
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: fn-dapr
+  namespace: pulsefn-workloads
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/min-scale: "0"
+        autoscaling.knative.dev/max-scale: "10"
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "fn-dapr"
+        dapr.io/app-port: "8080"
+        dapr.io/app-protocol: "http"
+    spec:
+      containers:
+        - image: pulsefn/sync-http-probe:latest
+          ports:
+            - containerPort: 8080
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: statestore
+  namespace: pulsefn-workloads
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: "redis-master.pulsefn-system.svc.cluster.local:6379"
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub
+  namespace: pulsefn-workloads
+spec:
+  type: pubsub.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: "redis-master.pulsefn-system.svc.cluster.local:6379"

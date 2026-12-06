@@ -88,6 +88,7 @@ module "pulsefn_functions" {
   namespace           = kubernetes_namespace.pulsefn_workloads.metadata[0].name
   mode                = each.value.mode
   image               = each.value.image
+  image_pull_policy   = "Never"
   port                = each.value.port
   min_scale           = each.value.min_scale
   max_scale           = each.value.max_scale

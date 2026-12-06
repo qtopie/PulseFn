@@ -20,13 +20,17 @@ info() { echo -e "${YELLOW}[HARNESS-INFO]${NC} $1"; }
 
 # 1. Fixture check
 [ -f "${FIXTURE}" ] || fail "Missing fixture: ${FIXTURE}"
-pass "PulseFn fixture exists"
+[ -f "${REPO_ROOT}/harness/fixtures/pulsefn-dapr-lambda-demo.yaml" ] || fail "Missing Dapr/Lambda fixture"
+pass "PulseFn fixtures exist"
 
 # 2. Terraform module & environment validation
 for f in \
   "${REPO_ROOT}/terraform/modules/pulsefn-function/main.tf" \
   "${REPO_ROOT}/terraform/modules/pulsefn-function/variables.tf" \
   "${REPO_ROOT}/terraform/modules/pulsefn-function/outputs.tf" \
+  "${REPO_ROOT}/terraform/modules/pulsefn-dapr-components/main.tf" \
+  "${REPO_ROOT}/terraform/modules/pulsefn-dapr-components/variables.tf" \
+  "${REPO_ROOT}/terraform/modules/pulsefn-dapr-components/outputs.tf" \
   "${TF_DIR}/main.tf" \
   "${TF_DIR}/variables.tf" \
   "${TF_DIR}/outputs.tf"; do

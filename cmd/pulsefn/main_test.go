@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -46,5 +47,179 @@ func TestCLI_ValidateSubcommand(t *testing.T) {
 	}
 	if err := run([]string{"validate", "-f", p}); err != nil {
 		t.Fatalf("validate failed: %v", err)
+	}
+}
+
+// SPEC-PFN-006: Dual-format faas.json & f.yml loading + case-sensitive env/labels
+func TestDualFormatParityAndCasePreservation(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "faas.json")
+	yamlPath := filepath.Join(dir, "f.yml")
+
+	jsonContent := `{
+  "name": "order-http",
+  "image": "ghcr.io/pulsefn/order:v1",
+  "env": {
+    "LOG_LEVEL": "info",
+    "MixedCaseKey": "Val1"
+  },
+  "labels": {
+    "mcp.pulsefn.dev/Enabled": "true"
+  },
+  "triggers": [
+    { "type": "http", "port": 8080 }
+  ]
+}`
+	yamlContent := `name: order-http
+image: ghcr.io/pulsefn/order:v1
+env:
+  LOG_LEVEL: info
+  MixedCaseKey: Val1
+labels:
+  mcp.pulsefn.dev/Enabled: "true"
+triggers:
+  - type: http
+    port: 8080
+`
+	if err := os.WriteFile(jsonPath, []byte(jsonContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mJSON, err := LoadManifest(jsonPath)
+	if err != nil {
+		t.Fatalf("LoadManifest(json) failed: %v", err)
+	}
+	mYAML, err := LoadManifest(yamlPath)
+	if err != nil {
+		t.Fatalf("LoadManifest(yaml) failed: %v", err)
+	}
+
+	outJSON, err := RenderTFVars([]FunctionManifest{mJSON})
+	if err != nil {
+		t.Fatalf("RenderTFVars(json) failed: %v", err)
+	}
+	outYAML, err := RenderTFVars([]FunctionManifest{mYAML})
+	if err != nil {
+		t.Fatalf("RenderTFVars(yaml) failed: %v", err)
+	}
+
+	var parsedJSON, parsedYAML map[string]any
+	if err := json.Unmarshal(outJSON, &parsedJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(outYAML, &parsedYAML); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(parsedJSON, parsedYAML) {
+		t.Fatalf("expected identical rendered tfvars:\nJSON: %s\nYAML: %s", outJSON, outYAML)
+	}
+
+	if mYAML.Env["LOG_LEVEL"] != "info" || mYAML.Env["MixedCaseKey"] != "Val1" {
+		t.Fatalf("env key casing not preserved: %+v", mYAML.Env)
+	}
+	if mYAML.Labels["mcp.pulsefn.dev/Enabled"] != "true" {
+		t.Fatalf("label key casing not preserved: %+v", mYAML.Labels)
+	}
+}
+
+func TestAutoDiscoverManifest(t *testing.T) {
+	dir := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ResolveManifestPath(""); err == nil {
+		t.Fatal("expected error when no default manifest exists")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "f.yml"), []byte("name: yml-fn\nimage: img:v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveManifestPath("")
+	if err != nil {
+		t.Fatalf("ResolveManifestPath failed: %v", err)
+	}
+	if got != "f.yml" {
+		t.Fatalf("expected f.yml, got %q", got)
+	}
+
+	// faas.json takes precedence over f.yml when both exist
+	if err := os.WriteFile(filepath.Join(dir, "faas.json"), []byte(`{"name":"json-fn","image":"img:v1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveManifestPath("")
+	if err != nil {
+		t.Fatalf("ResolveManifestPath failed: %v", err)
+	}
+	if got != "faas.json" {
+		t.Fatalf("expected faas.json precedence, got %q", got)
+	}
+}
+
+// SPEC-PFN-007: SQS trigger rendering & mixed trigger rejection
+func TestSQSTriggerAndMixedValidation(t *testing.T) {
+	sqsManifest := FunctionManifest{
+		Name:  "sqs-worker",
+		Image: "ghcr.io/pulsefn/sqs-worker:v1",
+		Triggers: []TriggerSpec{
+			{
+				Type:        "sqs",
+				QueueURL:    "https://sqs.us-east-1.amazonaws.com/123456789012/orders",
+				AWSRegion:   "us-east-1",
+				QueueLength: 10,
+				AuthRef:     "aws-irsa-auth",
+			},
+		},
+	}
+
+	out, err := RenderTFVars([]FunctionManifest{sqsManifest})
+	if err != nil {
+		t.Fatalf("RenderTFVars(sqs) failed: %v", err)
+	}
+
+	var root struct {
+		Functions map[string]struct {
+			Mode          string `json:"mode"`
+			AsyncTriggers []struct {
+				Type              string            `json:"type"`
+				Metadata          map[string]string `json:"metadata"`
+				AuthenticationRef *struct {
+					Name string `json:"name"`
+				} `json:"authenticationRef"`
+			} `json:"async_triggers"`
+		} `json:"functions"`
+	}
+	if err := json.Unmarshal(out, &root); err != nil {
+		t.Fatal(err)
+	}
+	fn := root.Functions["sqs-worker"]
+	if fn.Mode != "async" {
+		t.Fatalf("expected inferred mode 'async', got %q", fn.Mode)
+	}
+	if len(fn.AsyncTriggers) != 1 || fn.AsyncTriggers[0].Type != "aws-sqs-queue" {
+		t.Fatalf("unexpected async_triggers: %+v", fn.AsyncTriggers)
+	}
+	if fn.AsyncTriggers[0].AuthenticationRef == nil || fn.AsyncTriggers[0].AuthenticationRef.Name != "aws-irsa-auth" {
+		t.Fatalf("expected authenticationRef 'aws-irsa-auth', got %+v", fn.AsyncTriggers[0].AuthenticationRef)
+	}
+
+	mixed := FunctionManifest{
+		Name:  "mixed-fn",
+		Image: "img:v1",
+		Triggers: []TriggerSpec{
+			{Type: "http"},
+			{Type: "sqs", QueueURL: "https://sqs.example/q", AWSRegion: "us-east-1"},
+		},
+	}
+	if err := ValidateManifest(mixed); err == nil {
+		t.Fatal("expected error when mixing sync (http) and async (sqs) triggers")
 	}
 }
