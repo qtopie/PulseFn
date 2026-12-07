@@ -1,0 +1,69 @@
+{{- if .Values.mcpGateway.enabled }}
+{{- $pullPolicy := .Values.mcpGateway.imagePullPolicy | default .Values.imagePullPolicy }}
+{{- $backends := list -}}
+{{- range $k, $v := .Values.mcpGateway.backends -}}
+{{- $backends = append $backends (printf "%s=%s" $k $v) -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-mcp-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-gateway
+spec:
+  replicas: {{ .Values.mcpGateway.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: mcp-gateway
+  template:
+    metadata:
+      labels:
+        {{- include "pulsefn.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mcp-gateway
+    spec:
+      containers:
+        - name: mcp-gateway
+          image: {{ .Values.mcpGateway.image }}
+          imagePullPolicy: {{ $pullPolicy }}
+          ports:
+            - containerPort: 8080
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            {{- if gt (len $backends) 0 }}
+            - name: PULSEFN_MCP_BACKENDS
+              value: {{ join "," $backends | quote }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-mcp-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mcp-gateway
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: mcp-gateway
+  ports:
+    - name: http
+      port: {{ .Values.mcpGateway.servicePort | default 8080 }}
+      targetPort: 8080
+{{- end }}

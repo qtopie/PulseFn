@@ -1,0 +1,64 @@
+# Default values for PulseFn (standard Kubernetes & Rancher clusters).
+# For local MicroK8s development, pass -f values-microk8s.yaml.
+
+imagePullPolicy: IfNotPresent
+
+isolation:
+  enabled: true
+  # Set createPriorityClass=false in restricted Rancher/multi-tenant projects without cluster-admin rights.
+  createPriorityClass: true
+  priorityClassName: pulsefn-workload-low
+  priorityValue: 100
+  quota:
+    requestsCpu: "4"
+    requestsMemory: "4Gi"
+    limitsCpu: "8"
+    limitsMemory: "8Gi"
+    pods: "50"
+  limitRange:
+    defaultCpu: "500m"
+    defaultMemory: "512Mi"
+    defaultRequestCpu: "100m"
+    defaultRequestMemory: "128Mi"
+
+defaults:
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+# Dual-mode FaaS functions map:
+#   mode: "sync"  -> Knative Service (serving.knative.dev/v1)
+#   mode: "async" -> KEDA ScaledJob (keda.sh/v1alpha1)
+functions: {}
+
+# Optional Dapr Components (environment-portable: "local" vs "aws")
+daprComponents:
+  enabled: false
+  profile: local
+  enabledComponents:
+    - statestore
+    - pubsub
+    - objectstore
+    - secretstore
+  redis:
+    host: "redis-master.default.svc.cluster.local:6379"
+    password: ""
+  minio:
+    endpoint: "http://minio.default.svc.cluster.local:9000"
+  aws:
+    region: "us-east-1"
+    dynamodbTable: "pulsefn-state"
+    s3Bucket: "pulsefn-objects"
+
+# Optional MCP Aggregator Gateway (pure JSON-RPC 2.0 routing layer)
+mcpGateway:
+  enabled: false
+  replicas: 1
+  image: "pulsefn/mcp-gateway:latest"
+  imagePullPolicy: ""
+  servicePort: 8080
+  backends: {}

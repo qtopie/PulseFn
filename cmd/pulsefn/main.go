@@ -29,6 +29,16 @@ type TriggerSpec struct {
 	AuthRef     string            `json:"auth_ref,omitempty"`
 }
 
+// DaprSpec defines optional Dapr sidecar configuration for a function.
+type DaprSpec struct {
+	Enabled          bool   `json:"enabled"`
+	AppID            string `json:"app_id,omitempty"`
+	AppPort          int    `json:"app_port,omitempty"`
+	AppProtocol      string `json:"app_protocol,omitempty"`
+	LogLevel         string `json:"log_level,omitempty"`
+	EnableAPILogging bool   `json:"enable_api_logging,omitempty"`
+}
+
 // FunctionManifest defines the minimal developer-facing FaaS declaration.
 type FunctionManifest struct {
 	Name              string            `json:"name"`
@@ -44,6 +54,7 @@ type FunctionManifest struct {
 	RuntimeCls        string            `json:"runtime_class_name,omitempty"`
 	NodeSelector      map[string]string `json:"node_selector,omitempty"`
 	Triggers          []TriggerSpec     `json:"triggers,omitempty"`
+	Dapr              *DaprSpec         `json:"dapr,omitempty"`
 }
 
 // ResolveManifestPath returns explicit if non-empty, otherwise probes defaultManifestCandidates.
@@ -172,6 +183,90 @@ func buildAsyncTriggers(triggers []TriggerSpec) []map[string]any {
 	return out
 }
 
+// RenderHelmValues converts manifests into a Helm values YAML structure
+// compatible with charts/pulsefn/values.yaml.
+func RenderHelmValues(manifests []FunctionManifest) ([]byte, error) {
+	fnMap := make(map[string]map[string]any, len(manifests))
+	for _, raw := range manifests {
+		m, err := normalizeAndValidate(raw)
+		if err != nil {
+			return nil, err
+		}
+
+		port := resolvePort(m)
+		maxScale := m.MaxScale
+		if maxScale == 0 {
+			maxScale = 10
+		}
+
+		entry := map[string]any{
+			"mode":     m.Mode,
+			"image":    m.Image,
+			"port":     port,
+			"minScale": m.MinScale,
+			"maxScale": maxScale,
+		}
+		if m.TargetConcurrency > 0 {
+			entry["targetConcurrency"] = m.TargetConcurrency
+		}
+		if m.TimeoutSeconds > 0 {
+			entry["timeoutSeconds"] = m.TimeoutSeconds
+		}
+		if len(m.Labels) > 0 {
+			entry["labels"] = m.Labels
+		}
+		if len(m.Env) > 0 {
+			entry["env"] = m.Env
+		}
+		if m.RuntimeCls != "" {
+			entry["runtimeClassName"] = m.RuntimeCls
+		}
+		if len(m.NodeSelector) > 0 {
+			entry["nodeSelector"] = m.NodeSelector
+		}
+		if m.Dapr != nil && m.Dapr.Enabled {
+			daprEntry := map[string]any{
+				"enabled": true,
+			}
+			if m.Dapr.AppID != "" {
+				daprEntry["appId"] = m.Dapr.AppID
+			}
+			if m.Dapr.AppPort > 0 {
+				daprEntry["appPort"] = m.Dapr.AppPort
+			}
+			if m.Dapr.AppProtocol != "" {
+				daprEntry["appProtocol"] = m.Dapr.AppProtocol
+			}
+			if m.Dapr.LogLevel != "" {
+				daprEntry["logLevel"] = m.Dapr.LogLevel
+			}
+			if m.Dapr.EnableAPILogging {
+				daprEntry["enableApiLogging"] = true
+			}
+			entry["dapr"] = daprEntry
+		}
+		if m.Mode == "async" && len(m.Triggers) > 0 {
+			if asyncTriggers := buildAsyncTriggers(m.Triggers); len(asyncTriggers) > 0 {
+				entry["asyncTriggers"] = asyncTriggers
+			}
+		}
+		fnMap[m.Name] = entry
+	}
+	return yaml.Marshal(map[string]any{"functions": fnMap})
+}
+
+func resolvePort(m FunctionManifest) int {
+	if m.Port > 0 {
+		return m.Port
+	}
+	for _, t := range m.Triggers {
+		if t.Type == "http" && t.Port > 0 {
+			return t.Port
+		}
+	}
+	return 8080
+}
+
 // RenderTFVars converts manifests into a Terraform -var-file JSON structure
 // compatible with terraform/environments/pulsefn-local.
 func RenderTFVars(manifests []FunctionManifest) ([]byte, error) {
@@ -182,18 +277,7 @@ func RenderTFVars(manifests []FunctionManifest) ([]byte, error) {
 			return nil, err
 		}
 
-		port := m.Port
-		if port == 0 {
-			for _, t := range m.Triggers {
-				if t.Type == "http" && t.Port > 0 {
-					port = t.Port
-					break
-				}
-			}
-		}
-		if port == 0 {
-			port = 8080
-		}
+		port := resolvePort(m)
 
 		maxScale := m.MaxScale
 		if maxScale == 0 {
@@ -239,6 +323,7 @@ func run(args []string) error {
 	sub := args[0]
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
 	filePath := fs.String("f", "", "path to faas.json or f.yml manifest (auto-detected if omitted)")
+	format := fs.String("format", "tfvars", "render output format: tfvars or helm")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -261,12 +346,24 @@ func run(args []string) error {
 		fmt.Printf("valid: %s (mode=%s, file=%s)\n", m.Name, m.Mode, resolvedPath)
 		return nil
 	case "render":
-		out, err := RenderTFVars([]FunctionManifest{m})
-		if err != nil {
-			return err
+		switch *format {
+		case "tfvars":
+			out, err := RenderTFVars([]FunctionManifest{m})
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(out))
+			return nil
+		case "helm":
+			out, err := RenderHelmValues([]FunctionManifest{m})
+			if err != nil {
+				return err
+			}
+			fmt.Print(string(out))
+			return nil
+		default:
+			return fmt.Errorf("unsupported render format %q: must be 'tfvars' or 'helm'", *format)
 		}
-		fmt.Println(string(out))
-		return nil
 	default:
 		return fmt.Errorf("unknown subcommand %q", sub)
 	}

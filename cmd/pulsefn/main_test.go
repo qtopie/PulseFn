@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 func TestValidateAndRenderManifest(t *testing.T) {
@@ -221,5 +223,61 @@ func TestSQSTriggerAndMixedValidation(t *testing.T) {
 	}
 	if err := ValidateManifest(mixed); err == nil {
 		t.Fatal("expected error when mixing sync (http) and async (sqs) triggers")
+	}
+}
+
+func TestRenderHelmValues_WithDaprAndFormatFlag(t *testing.T) {
+	dir := t.TempDir()
+	manifestPath := filepath.Join(dir, "faas.json")
+	raw := `{
+  "name": "helm-dapr-fn",
+  "mode": "sync",
+  "image": "pulsefn/sync-http-probe:v1",
+  "port": 8080,
+  "dapr": {
+    "enabled": true,
+    "app_id": "custom-app",
+    "app_port": 8080
+  }
+}`
+	if err := os.WriteFile(manifestPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := LoadManifest(manifestPath)
+	if err != nil {
+		t.Fatalf("LoadManifest failed: %v", err)
+	}
+	out, err := RenderHelmValues([]FunctionManifest{m})
+	if err != nil {
+		t.Fatalf("RenderHelmValues failed: %v", err)
+	}
+
+	var parsed struct {
+		Functions map[string]struct {
+			Mode string `json:"mode"`
+			Dapr struct {
+				Enabled bool   `json:"enabled"`
+				AppID   string `json:"appId"`
+				AppPort int    `json:"appPort"`
+			} `json:"dapr"`
+		} `json:"functions"`
+	}
+	if err := yaml.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("unmarshal helm yaml failed: %v", err)
+	}
+	fn, ok := parsed.Functions["helm-dapr-fn"]
+	if !ok {
+		t.Fatalf("expected 'helm-dapr-fn' in output: %s", string(out))
+	}
+	if !fn.Dapr.Enabled || fn.Dapr.AppID != "custom-app" || fn.Dapr.AppPort != 8080 {
+		t.Fatalf("unexpected dapr values: %+v", fn.Dapr)
+	}
+
+	if err := run([]string{"render", "-f", manifestPath, "-format", "helm"}); err != nil {
+		t.Fatalf("cli render -format helm failed: %v", err)
+	}
+	if err := run([]string{"render", "-f", manifestPath, "-format", "unknown"}); err == nil {
+		t.Fatal("expected error for unsupported render format")
 	}
 }

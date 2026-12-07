@@ -1,0 +1,189 @@
+<mxfile host="app.diagrams.net" modified="2026-12-07T15:35:00.000Z" agent="Antigravity" version="24.7.17" type="device">
+  <diagram id="pulsefn-arch" name="PulseFn Architecture">
+    <mxGraphModel dx="1422" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="980" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title -->
+        <mxCell id="title" value="PulseFn — Cloud-Native FaaS &amp; Dapr/Lambda Ecosystem Architecture" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=20;fontStyle=1;fontColor=#1E293B;" vertex="1" parent="1">
+          <mxGeometry x="300" y="15" width="800" height="35" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 1: Declarative & IaC Control Layer -->
+        <mxCell id="layer1_bg" value="1. 统一声明与编排层 (Declarative &amp; IaC Control Layer)" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#F8FAFC;strokeColor=#94A3B8;fontStyle=1;fontSize=13;fontColor=#334155;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="65" width="1320" height="145" as="geometry" />
+        </mxCell>
+
+        <mxCell id="manifest" value="Function Manifest&#xa;faas.json / f.yml&#xa;(name, mode, image, triggers)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#3B82F6;fontColor=#1E3A8A;fontSize=12;fontStyle=1;" vertex="1" parent="layer1_bg">
+          <mxGeometry x="30" y="45" width="210" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cli" value="cmd/pulsefn CLI&#xa;validate / render&#xa;(生成 Terraform .tfvars.json)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#3B82F6;fontColor=#1E3A8A;fontSize=12;fontStyle=1;" vertex="1" parent="layer1_bg">
+          <mxGeometry x="290" y="45" width="220" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="tf_fn" value="Terraform: pulsefn-function&#xa;双模渲染: sync (Knative) | async (KEDA)&#xa;+ Dapr Opt-in 注解注入" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E0E7FF;strokeColor=#6366F1;fontColor=#312E81;fontSize=12;fontStyle=1;" vertex="1" parent="layer1_bg">
+          <mxGeometry x="565" y="45" width="275" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="tf_dapr" value="Terraform: pulsefn-dapr-components&#xa;profile: &quot;local&quot; | &quot;aws&quot;&#xa;(Component CRD 模板渲染)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EDE9FE;strokeColor=#8B5CF6;fontColor=#4C1D95;fontSize=12;fontStyle=1;" vertex="1" parent="layer1_bg">
+          <mxGeometry x="880" y="45" width="235" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="isolation" value="隔离与防抢占基座&#xa;Namespace + ResourceQuota&#xa;LimitRange + PriorityClass" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F5F9;strokeColor=#64748B;fontColor=#334155;fontSize=11;fontStyle=1;" vertex="1" parent="layer1_bg">
+          <mxGeometry x="1140" y="45" width="160" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_m_cli" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#3B82F6;strokeWidth=2;" edge="1" parent="layer1_bg" source="manifest" target="cli">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_cli_tf" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#6366F1;strokeWidth=2;" edge="1" parent="layer1_bg" source="cli" target="tf_fn">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 2: Dual-Mode Scheduling & Routing -->
+        <mxCell id="sync_lane" value="2A. 同步模式控制面 (mode = &quot;sync&quot; — Knative Serving)" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#F0FDF4;strokeColor=#22C55E;fontStyle=1;fontSize=13;fontColor=#14532D;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="245" width="640" height="190" as="geometry" />
+        </mxCell>
+
+        <mxCell id="client_http" value="外部请求&#xa;HTTP / REST /&#xa;CloudEvents" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#16A34A;fontColor=#14532D;fontSize=11;fontStyle=1;" vertex="1" parent="sync_lane">
+          <mxGeometry x="20" y="55" width="110" height="65" as="geometry" />
+        </mxCell>
+
+        <mxCell id="kourier" value="Kourier Ingress&#xa;(Envoy 网关 / 流量切分)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;fontColor=#14532D;fontSize=12;fontStyle=1;" vertex="1" parent="sync_lane">
+          <mxGeometry x="165" y="55" width="155" height="65" as="geometry" />
+        </mxCell>
+
+        <mxCell id="knative_cp" value="Knative Control Plane&#xa;Activator (冷启动缓冲)&#xa;KPA Autoscaler (0 &lt;-&gt; N)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#BBF7D0;strokeColor=#15803D;fontColor=#14532D;fontSize=11;fontStyle=1;" vertex="1" parent="sync_lane">
+          <mxGeometry x="360" y="45" width="250" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="mcp_gw" value="[可选扩展] cmd/mcp-gateway (JSON-RPC 2.0 纯协议路由聚合网关)" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;fillColor=#ECFDF5;strokeColor=#10B981;fontColor=#065F46;fontSize=11;fontStyle=1;" vertex="1" parent="sync_lane">
+          <mxGeometry x="165" y="135" width="445" height="40" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_c_k" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#16A34A;strokeWidth=2;" edge="1" parent="sync_lane" source="client_http" target="kourier">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_k_cp" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#16A34A;strokeWidth=2;" edge="1" parent="sync_lane" source="kourier" target="knative_cp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Async Lane -->
+        <mxCell id="async_lane" value="2B. 异步模式控制面 (mode = &quot;async&quot; — KEDA ScaledJob)" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#FFFBEB;strokeColor=#F59E0B;fontStyle=1;fontSize=13;fontColor=#78350F;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="720" y="245" width="640" height="190" as="geometry" />
+        </mxCell>
+
+        <mxCell id="event_src" value="异步事件源&#xa;NATS JetStream /&#xa;AWS SQS / KEDA Triggers" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D97706;fontColor=#78350F;fontSize=11;fontStyle=1;" vertex="1" parent="async_lane">
+          <mxGeometry x="25" y="65" width="170" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="keda_cp" value="KEDA ScaledJob Controller&#xa;• 按队列深度拉起一次性 Job Pod&#xa;• maxReplicaCount / backoffLimit&#xa;• activeDeadlineSeconds 超时控制" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;fontColor=#78350F;fontSize=12;fontStyle=1;" vertex="1" parent="async_lane">
+          <mxGeometry x="255" y="55" width="350" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_ev_keda" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#D97706;strokeWidth=2;" edge="1" parent="async_lane" source="event_src" target="keda_cp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 3: Runtime Pod Layer -->
+        <mxCell id="layer3_bg" value="3. 工作负载运行时 Pod 层 (Kubernetes Runtime Pods — Scale 0 &lt;-&gt; N / Run-to-Completion)" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#F8FAFC;strokeColor=#64748B;fontStyle=1;fontSize=13;fontColor=#1E293B;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="470" width="1320" height="230" as="geometry" />
+        </mxCell>
+
+        <!-- Sync Pod -->
+        <mxCell id="sync_pod" value="Sync Function Pod (Knative Service)" style="swimlane;whiteSpace=wrap;html=1;startSize=24;fillColor=#FFFFFF;strokeColor=#22C55E;fontStyle=1;fontSize=12;fontColor=#14532D;rounded=1;" vertex="1" parent="layer3_bg">
+          <mxGeometry x="25" y="42" width="615" height="170" as="geometry" />
+        </mxCell>
+
+        <mxCell id="qproxy" value="queue-proxy&#xa;并发度上报&#xa;Metrics :9090/:9091" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;fontColor=#14532D;fontSize=11;fontStyle=1;" vertex="1" parent="sync_pod">
+          <mxGeometry x="15" y="45" width="130" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="sync_user" value="user-container (:8080)&#xa;• pkg/pulsefn (/healthz, 优雅退出)&#xa;• pkg/pulsefn/lambda:&#xa;  - NewAPIGatewayHandler&#xa;  - RuntimeShim (AWS_LAMBDA_RUNTIME_API)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#3B82F6;fontColor=#1E3A8A;fontSize=11;" vertex="1" parent="sync_pod">
+          <mxGeometry x="165" y="45" width="265" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="sync_daprd" value="[Opt-in] daprd Sidecar&#xa;• HTTP/gRPC :3500&#xa;• metrics-port: 9190&#xa;  (规避 9090 端口冲突)" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;fillColor=#F5F3FF;strokeColor=#8B5CF6;fontColor=#4C1D95;fontSize=11;fontStyle=1;" vertex="1" parent="sync_pod">
+          <mxGeometry x="450" y="45" width="150" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_qp_user" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#16A34A;strokeWidth=2;" edge="1" parent="sync_pod" source="qproxy" target="sync_user">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_su_dapr" value=":3500" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#8B5CF6;strokeWidth=2;fontSize=10;fontColor=#4C1D95;" edge="1" parent="sync_pod" source="sync_user" target="sync_daprd">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Async Pod -->
+        <mxCell id="async_pod" value="Async Job Pod (KEDA ScaledJob, restartPolicy: Never)" style="swimlane;whiteSpace=wrap;html=1;startSize=24;fillColor=#FFFFFF;strokeColor=#F59E0B;fontStyle=1;fontSize=12;fontColor=#78350F;rounded=1;" vertex="1" parent="layer3_bg">
+          <mxGeometry x="680" y="42" width="615" height="170" as="geometry" />
+        </mxCell>
+
+        <mxCell id="async_runner" value="runner container&#xa;• pkg/pulsefn (结构化日志 / 信号处理)&#xa;• pkg/pulsefn/lambda:&#xa;  - DecodeSQSEvent (SQS / CloudEvents)&#xa;  - ShutdownDapr() 退出前关闭 Sidecar" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;fontColor=#78350F;fontSize=11;" vertex="1" parent="async_pod">
+          <mxGeometry x="30" y="45" width="320" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="async_daprd" value="[Opt-in] daprd Sidecar&#xa;• HTTP/gRPC :3500&#xa;• 接收 POST /v1.0/shutdown&#xa;  优雅终止避免僵尸 Pod" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;fillColor=#F5F3FF;strokeColor=#8B5CF6;fontColor=#4C1D95;fontSize=11;fontStyle=1;" vertex="1" parent="async_pod">
+          <mxGeometry x="415" y="45" width="170" height="105" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_ar_dapr" value=":3500 /shutdown" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#8B5CF6;strokeWidth=2;fontSize=10;fontColor=#4C1D95;" edge="1" parent="async_pod" source="async_runner" target="async_daprd">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 4: Dapr Components & Backing Services -->
+        <mxCell id="layer4_bg" value="4. Dapr 可移植组件与底层状态/消息服务 (Local MicroK8s &lt;--&gt; AWS Prod)" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#F5F3FF;strokeColor=#8B5CF6;fontStyle=1;fontSize=13;fontColor=#4C1D95;rounded=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="735" width="1320" height="150" as="geometry" />
+        </mxCell>
+
+        <mxCell id="comp_state" value="statestore&#xa;Local: state.redis&#xa;AWS: state.aws.dynamodb" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7C3AED;fontColor=#4C1D95;fontSize=12;fontStyle=1;" vertex="1" parent="layer4_bg">
+          <mxGeometry x="40" y="48" width="270" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="comp_pubsub" value="pubsub&#xa;Local: pubsub.redis&#xa;AWS: pubsub.aws.snssqs" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7C3AED;fontColor=#4C1D95;fontSize=12;fontStyle=1;" vertex="1" parent="layer4_bg">
+          <mxGeometry x="365" y="48" width="270" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="comp_obj" value="objectstore&#xa;Local: bindings.aws.s3 (MinIO)&#xa;AWS: bindings.aws.s3 (IRSA)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7C3AED;fontColor=#4C1D95;fontSize=12;fontStyle=1;" vertex="1" parent="layer4_bg">
+          <mxGeometry x="690" y="48" width="270" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="comp_sec" value="secretstore&#xa;Local: secretstores.kubernetes&#xa;AWS: secretstores.aws.secretmanager" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7C3AED;fontColor=#4C1D95;fontSize=12;fontStyle=1;" vertex="1" parent="layer4_bg">
+          <mxGeometry x="1015" y="48" width="270" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- Cross-layer connectors -->
+        <mxCell id="e_tf_sync" value="渲染 Knative Service" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#16A34A;strokeWidth=2;fontSize=11;fontColor=#14532D;" edge="1" parent="1" source="tf_fn" target="knative_cp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_tf_async" value="渲染 ScaledJob" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#D97706;strokeWidth=2;fontSize=11;fontColor=#78350F;" edge="1" parent="1" source="tf_fn" target="keda_cp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_cp_syncpod" value="调度 / 扩缩容" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#16A34A;strokeWidth=2;fontSize=11;fontColor=#14532D;" edge="1" parent="1" source="knative_cp" target="qproxy">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_mcp_pod" value="JSON-RPC 转发" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#10B981;strokeWidth=2;fontSize=10;fontColor=#065F46;" edge="1" parent="1" source="mcp_gw" target="sync_user">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_keda_asyncpod" value="触发一次性执行" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#D97706;strokeWidth=2;fontSize=11;fontColor=#78350F;" edge="1" parent="1" source="keda_cp" target="async_runner">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_sdapr_l4" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#8B5CF6;strokeWidth=2;" edge="1" parent="1" source="sync_daprd" target="layer4_bg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_adapr_l4" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#8B5CF6;strokeWidth=2;" edge="1" parent="1" source="async_daprd" target="layer4_bg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

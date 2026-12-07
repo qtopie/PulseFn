@@ -1,0 +1,17 @@
+PulseFn ({{ .Chart.Version }}) has been deployed to namespace: {{ .Release.Namespace }}
+
+1. List deployed sync functions (Knative Services):
+   kubectl get ksvc -n {{ .Release.Namespace }}
+
+2. List deployed async functions (KEDA ScaledJobs):
+   kubectl get scaledjob -n {{ .Release.Namespace }}
+{{- if .Values.daprComponents.enabled }}
+
+3. Verify Dapr Components (profile={{ .Values.daprComponents.profile }}):
+   kubectl get components.dapr.io -n {{ .Release.Namespace }}
+{{- end }}
+{{- if .Values.mcpGateway.enabled }}
+
+4. Access MCP Aggregator Gateway:
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ .Release.Name }}-mcp-gateway {{ .Values.mcpGateway.servicePort | default 8080 }}:{{ .Values.mcpGateway.servicePort | default 8080 }}
+{{- end }}

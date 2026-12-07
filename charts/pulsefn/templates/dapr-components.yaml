@@ -1,0 +1,115 @@
+{{- if .Values.daprComponents.enabled }}
+{{- $profile := .Values.daprComponents.profile | default "local" }}
+{{- $enabled := .Values.daprComponents.enabledComponents | default (list "statestore" "pubsub" "objectstore" "secretstore") }}
+
+{{- if has "statestore" $enabled }}
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: statestore
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    pulsefn.dev/dapr-profile: {{ $profile }}
+spec:
+  {{- if eq $profile "local" }}
+  type: state.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: {{ .Values.daprComponents.redis.host | quote }}
+    {{- if .Values.daprComponents.redis.password }}
+    - name: redisPassword
+      value: {{ .Values.daprComponents.redis.password | quote }}
+    {{- end }}
+  {{- else }}
+  type: state.aws.dynamodb
+  version: v1
+  metadata:
+    - name: table
+      value: {{ .Values.daprComponents.aws.dynamodbTable | quote }}
+    - name: region
+      value: {{ .Values.daprComponents.aws.region | quote }}
+  {{- end }}
+{{- end }}
+
+{{- if has "pubsub" $enabled }}
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: pubsub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    pulsefn.dev/dapr-profile: {{ $profile }}
+spec:
+  {{- if eq $profile "local" }}
+  type: pubsub.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: {{ .Values.daprComponents.redis.host | quote }}
+    {{- if .Values.daprComponents.redis.password }}
+    - name: redisPassword
+      value: {{ .Values.daprComponents.redis.password | quote }}
+    {{- end }}
+  {{- else }}
+  type: pubsub.aws.snssqs
+  version: v1
+  metadata:
+    - name: region
+      value: {{ .Values.daprComponents.aws.region | quote }}
+  {{- end }}
+{{- end }}
+
+{{- if has "objectstore" $enabled }}
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: objectstore
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    pulsefn.dev/dapr-profile: {{ $profile }}
+spec:
+  type: bindings.aws.s3
+  version: v1
+  metadata:
+    - name: bucket
+      value: {{ .Values.daprComponents.aws.s3Bucket | quote }}
+    - name: region
+      value: {{ .Values.daprComponents.aws.region | quote }}
+    {{- if eq $profile "local" }}
+    - name: endpoint
+      value: {{ .Values.daprComponents.minio.endpoint | quote }}
+    - name: forcePathStyle
+      value: "true"
+    {{- end }}
+{{- end }}
+
+{{- if has "secretstore" $enabled }}
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: secretstore
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    pulsefn.dev/dapr-profile: {{ $profile }}
+spec:
+  {{- if eq $profile "local" }}
+  type: secretstores.kubernetes
+  version: v1
+  metadata: []
+  {{- else }}
+  type: secretstores.aws.secretmanager
+  version: v1
+  metadata:
+    - name: region
+      value: {{ .Values.daprComponents.aws.region | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}

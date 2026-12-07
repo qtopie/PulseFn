@@ -21,6 +21,7 @@ info() { echo -e "${YELLOW}[HARNESS-INFO]${NC} $1"; }
 # 1. Fixture check
 [ -f "${FIXTURE}" ] || fail "Missing fixture: ${FIXTURE}"
 [ -f "${REPO_ROOT}/harness/fixtures/pulsefn-dapr-lambda-demo.yaml" ] || fail "Missing Dapr/Lambda fixture"
+[ -f "${REPO_ROOT}/harness/fixtures/pulsefn-helm-demo.yaml" ] || fail "Missing Helm fixture"
 pass "PulseFn fixtures exist"
 
 # 2. Terraform module & environment validation
@@ -53,7 +54,24 @@ if command -v terraform >/dev/null 2>&1; then
   cd "${REPO_ROOT}"
 fi
 
-# 3. Go unit tests
+# 3. Helm Chart lint & template check (standalone, zero Terraform dependency)
+CHART_DIR="${REPO_ROOT}/charts/pulsefn"
+[ -f "${CHART_DIR}/Chart.yaml" ] || fail "Missing Helm Chart: ${CHART_DIR}/Chart.yaml"
+HELM_CMD=""
+if command -v helm >/dev/null 2>&1; then
+  HELM_CMD="helm"
+elif command -v microk8s >/dev/null 2>&1 && microk8s helm3 version >/dev/null 2>&1; then
+  HELM_CMD="microk8s helm3"
+fi
+if [ -n "${HELM_CMD}" ]; then
+  info "Running Helm lint on ${CHART_DIR}..."
+  ${HELM_CMD} lint "${CHART_DIR}" -f "${REPO_ROOT}/harness/fixtures/pulsefn-helm-demo.yaml" >/dev/null
+  pass "PulseFn Helm Chart lint passed"
+else
+  info "Helm CLI not found; skipping helm lint"
+fi
+
+# 4. Go unit tests
 if [ -f "${REPO_ROOT}/go.mod" ] && command -v go >/dev/null 2>&1; then
   info "Running Go tests for PulseFn..."
   cd "${REPO_ROOT}"

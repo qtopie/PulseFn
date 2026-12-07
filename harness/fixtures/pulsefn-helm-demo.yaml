@@ -1,0 +1,55 @@
+# Harness Fixture: PulseFn Helm Chart Multi-Cluster Demo Values
+# Used by testings/pulsefn/helm_test.sh and helm template verification.
+
+imagePullPolicy: IfNotPresent
+
+isolation:
+  enabled: true
+  createPriorityClass: true
+  priorityClassName: pulsefn-workload-low
+
+daprComponents:
+  enabled: true
+  profile: local
+  enabledComponents:
+    - statestore
+    - pubsub
+  redis:
+    host: redis-master.default.svc.cluster.local:6379
+
+mcpGateway:
+  enabled: true
+  replicas: 1
+  image: pulsefn/mcp-gateway:latest
+  backends:
+    probe: http://sync-http-probe.pulsefn-workloads.svc.cluster.local
+
+functions:
+  sync-http-probe:
+    mode: sync
+    image: pulsefn/sync-http-probe:latest
+    port: 8080
+    minScale: 0
+    maxScale: 10
+    targetConcurrency: 10
+    dapr:
+      enabled: true
+      appPort: 8080
+      appProtocol: http
+    labels:
+      mcp.pulsefn.dev/enabled: "true"
+      mcp.pulsefn.dev/tool: ping
+
+  async-job-probe:
+    mode: async
+    image: pulsefn/async-job-probe:latest
+    maxScale: 5
+    timeoutSeconds: 300
+    dapr:
+      enabled: true
+    asyncTriggers:
+      - type: nats-jetstream
+        metadata:
+          natsServerMonitoringEndpoint: nats.pulsefn-system:8222
+          stream: pulsefn-jobs
+          consumer: async-job-probe

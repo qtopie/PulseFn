@@ -1,0 +1,45 @@
+{{- if .Values.isolation.enabled }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ .Release.Name }}-workloads-quota
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+spec:
+  hard:
+    requests.cpu: {{ .Values.isolation.quota.requestsCpu | quote }}
+    requests.memory: {{ .Values.isolation.quota.requestsMemory | quote }}
+    limits.cpu: {{ .Values.isolation.quota.limitsCpu | quote }}
+    limits.memory: {{ .Values.isolation.quota.limitsMemory | quote }}
+    pods: {{ .Values.isolation.quota.pods | quote }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ .Release.Name }}-workloads-limits
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: {{ .Values.isolation.limitRange.defaultCpu | quote }}
+        memory: {{ .Values.isolation.limitRange.defaultMemory | quote }}
+      defaultRequest:
+        cpu: {{ .Values.isolation.limitRange.defaultRequestCpu | quote }}
+        memory: {{ .Values.isolation.limitRange.defaultRequestMemory | quote }}
+{{- if .Values.isolation.createPriorityClass }}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ .Values.isolation.priorityClassName }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+value: {{ .Values.isolation.priorityValue }}
+globalDefault: false
+description: "Low priority class for PulseFn workloads to prevent preempting core services."
+{{- end }}
+{{- end }}

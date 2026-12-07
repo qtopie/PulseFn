@@ -1,0 +1,27 @@
+# MicroK8s preset values for PulseFn local development.
+# Usage:
+#   microk8s helm3 install pulsefn ./charts/pulsefn -n pulsefn-workloads --create-namespace -f ./charts/pulsefn/values-microk8s.yaml
+
+imagePullPolicy: Never
+
+isolation:
+  enabled: true
+  createPriorityClass: true
+
+daprComponents:
+  enabled: false
+  profile: local
+  redis:
+    host: "redis-master.default.svc.cluster.local:6379"
+
+functions:
+  sync-http-probe:
+    mode: sync
+    image: pulsefn/sync-http-probe:latest
+    port: 8080
+    minScale: 0
+    maxScale: 10
+    targetConcurrency: 10
+    labels:
+      mcp.pulsefn.dev/enabled: "true"
+      mcp.pulsefn.dev/tool: "ping"

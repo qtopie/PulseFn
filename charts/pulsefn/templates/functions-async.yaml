@@ -1,0 +1,85 @@
+{{- $root := . -}}
+{{- range $name, $fn := .Values.functions }}
+{{- $mode := $fn.mode | default "sync" }}
+{{- if eq $mode "async" }}
+{{- $maxScale := $fn.maxScale | default 10 }}
+{{- $timeout := $fn.timeoutSeconds | default 300 }}
+{{- $backoff := $fn.backoffLimit | default 1 }}
+{{- $pullPolicy := $fn.imagePullPolicy | default $root.Values.imagePullPolicy }}
+{{- $daprAnn := include "pulsefn.daprAnnotations" (dict "name" $name "fn" $fn "mode" "async") }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+    pulsefn.dev/mode: async
+    {{- with $fn.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  maxReplicaCount: {{ $maxScale }}
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTargetRef:
+    backoffLimit: {{ $backoff }}
+    activeDeadlineSeconds: {{ $timeout }}
+    template:
+      metadata:
+        labels:
+          {{- include "pulsefn.labels" $root | nindent 10 }}
+          app.kubernetes.io/name: {{ $name }}
+          pulsefn.dev/mode: async
+          {{- with $fn.labels }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
+        {{- if $daprAnn }}
+        annotations:
+          {{- $daprAnn | nindent 10 }}
+        {{- end }}
+      spec:
+        restartPolicy: Never
+        {{- if $fn.runtimeClassName }}
+        runtimeClassName: {{ $fn.runtimeClassName }}
+        {{- end }}
+        {{- if $root.Values.isolation.enabled }}
+        priorityClassName: {{ $fn.priorityClassName | default $root.Values.isolation.priorityClassName }}
+        {{- else if $fn.priorityClassName }}
+        priorityClassName: {{ $fn.priorityClassName }}
+        {{- end }}
+        {{- with $fn.nodeSelector }}
+        nodeSelector:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- with $fn.tolerations }}
+        tolerations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        containers:
+          - name: runner
+            image: {{ $fn.image }}
+            imagePullPolicy: {{ $pullPolicy }}
+            {{- with $fn.command }}
+            command:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            {{- with $fn.args }}
+            args:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            {{- with $fn.env }}
+            env:
+              {{- range $ek, $ev := . }}
+              - name: {{ $ek }}
+                value: {{ $ev | quote }}
+              {{- end }}
+            {{- end }}
+            resources:
+              {{- toYaml ($fn.resources | default $root.Values.defaults.resources) | nindent 14 }}
+  triggers:
+    {{- toYaml ($fn.asyncTriggers | default list) | nindent 4 }}
+{{- end }}
+{{- end }}

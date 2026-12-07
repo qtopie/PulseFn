@@ -1,0 +1,19 @@
+apiVersion: v2
+name: pulsefn
+description: Thin cloud-native FaaS platform on Kubernetes (Knative Serving + KEDA ScaledJob + Opt-in Dapr)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - serverless
+  - faas
+  - knative
+  - keda
+  - dapr
+  - rancher
+home: https://github.com/qtopierw/PulseFn
+maintainers:
+  - name: qtopie
+annotations:
+  catalog.cattle.io/display-name: "PulseFn Cloud-Native FaaS"
+  catalog.cattle.io/os: linux
