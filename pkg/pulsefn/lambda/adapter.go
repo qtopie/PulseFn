@@ -139,7 +139,7 @@ func ShutdownDapr(ctx context.Context, daprHTTPPort int) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("dapr shutdown returned status %d", resp.StatusCode)
 	}

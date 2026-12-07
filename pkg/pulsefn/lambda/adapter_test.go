@@ -103,7 +103,7 @@ func TestRuntimeShim_SuccessAndError(t *testing.T) {
 			}
 			reqID := resp.Header.Get("Lambda-Runtime-Aws-Request-Id")
 			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 
 			if bytes.Contains(body, []byte("fail")) {
 				_, _ = http.Post(rtSrv.URL+"/2018-06-01/runtime/invocation/"+reqID+"/error", "application/json", strings.NewReader(`{"errorMessage":"boom"}`))
@@ -119,7 +119,7 @@ func TestRuntimeShim_SuccessAndError(t *testing.T) {
 		t.Fatalf("invoke 1 failed: %v", err)
 	}
 	b1, _ := io.ReadAll(res1.Body)
-	res1.Body.Close()
+	_ = res1.Body.Close()
 	if res1.StatusCode != http.StatusOK || string(b1) != `{"ok":"ping"}` {
 		t.Fatalf("unexpected invoke 1 result: %d %s", res1.StatusCode, string(b1))
 	}
@@ -128,7 +128,7 @@ func TestRuntimeShim_SuccessAndError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("invoke 2 failed: %v", err)
 	}
-	res2.Body.Close()
+	_ = res2.Body.Close()
 	if res2.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500 for runtime error, got %d", res2.StatusCode)
 	}

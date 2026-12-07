@@ -50,7 +50,9 @@ locals {
       "dapr.io/log-level"          = var.dapr.log_level
       "dapr.io/enable-api-logging" = tostring(var.dapr.enable_api_logging)
     },
-    local.dapr_app_port > 0 ? { "dapr.io/app-port" = tostring(local.dapr_app_port) } : {}
+    local.dapr_app_port > 0 ? { "dapr.io/app-port" = tostring(local.dapr_app_port) } : {},
+    # Knative queue-proxy binds :9090 and :9091 for metrics; shift daprd metrics port to avoid collision.
+    var.mode == "sync" ? { "dapr.io/metrics-port" = "9190" } : {}
   ) : {}
 }
 

@@ -33,6 +33,7 @@ spec:
         dapr.io/app-id: "fn-dapr"
         dapr.io/app-port: "8080"
         dapr.io/app-protocol: "http"
+        dapr.io/metrics-port: "9190"
     spec:
       containers:
         - image: pulsefn/sync-http-probe:latest
