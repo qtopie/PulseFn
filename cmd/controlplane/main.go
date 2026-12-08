@@ -8,8 +8,18 @@ import (
 
 func main() {
 	logger := pulsefn.NewLogger("pulsefn-controlplane")
+
+	dbDriver := os.Getenv("CONTROLPLANE_DB_DRIVER")
+	dbDSN := os.Getenv("CONTROLPLANE_DB_DSN")
+	store, err := OpenSQLStore(dbDriver, dbDSN)
+	if err != nil {
+		logger.Error("failed to initialize controlplane store", "err", err)
+		os.Exit(1)
+	}
+	defer func() { _ = store.Close() }()
+
 	orchURL := os.Getenv("ORCHESTRATION_URL")
-	srv := NewServer(orchURL, logger)
+	srv := NewServer(store, orchURL, logger)
 
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {

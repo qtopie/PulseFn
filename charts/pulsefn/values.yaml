@@ -70,6 +70,12 @@ controlplane:
   image: "pulsefn/controlplane:latest"
   imagePullPolicy: ""
   servicePort: 8080
+  persistence:
+    enabled: false
+    dbDriver: "sqlite"
+    dbDSN: ""
+    size: "1Gi"
+    storageClassName: ""
 
 # Optional Step Functions Orchestration Engine (depends on Dapr sidecar)
 orchestration:

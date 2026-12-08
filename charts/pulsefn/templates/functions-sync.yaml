@@ -73,7 +73,11 @@ spec:
           resources:
             {{- toYaml ($fn.resources | default $root.Values.defaults.resources) | nindent 12 }}
   traffic:
+    {{- if $fn.traffic }}
+    {{- toYaml $fn.traffic | nindent 4 }}
+    {{- else }}
     - percent: 100
       latestRevision: true
+    {{- end }}
 {{- end }}
 {{- end }}

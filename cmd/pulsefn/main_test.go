@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
@@ -340,5 +345,39 @@ dapr:
 	}
 	if fn.Env["LOG_LEVEL"] != "debug" || fn.Labels["team"] != "core" || !fn.Dapr.Enabled {
 		t.Fatalf("unexpected env/labels/dapr mapping: %+v", fn)
+	}
+}
+
+// SPEC-TD-002: pulsefn init & invoke developer CLI workflow
+func TestCLI_InitAndInvoke(t *testing.T) {
+	dir := t.TempDir()
+	if err := InitFunction("my-dev-fn", dir); err != nil {
+		t.Fatalf("InitFunction failed: %v", err)
+	}
+	m, err := LoadManifest(filepath.Join(dir, "f.yaml"))
+	if err != nil {
+		t.Fatalf("LoadManifest(f.yaml) failed: %v", err)
+	}
+	if err := ValidateManifest(m); err != nil {
+		t.Fatalf("ValidateManifest failed: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Ce-Type") != "demo.ping" {
+			http.Error(w, "missing ce-type", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"reply":"pong"}`))
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	status, err := InvokeEndpoint(context.Background(), srv.URL, `{"ping":1}`, "demo.ping", &out)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("InvokeEndpoint failed: status=%d err=%v", status, err)
+	}
+	if !strings.Contains(out.String(), `"reply":"pong"`) {
+		t.Fatalf("unexpected invoke output: %s", out.String())
 	}
 }

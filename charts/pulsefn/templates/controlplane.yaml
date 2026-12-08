@@ -1,5 +1,26 @@
 {{- if .Values.controlplane.enabled }}
 {{- $pullPolicy := .Values.controlplane.imagePullPolicy | default .Values.imagePullPolicy }}
+{{- $persist := .Values.controlplane.persistence | default dict }}
+{{- if $persist.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-controlplane-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controlplane
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ $persist.size | default "1Gi" | quote }}
+  {{- if $persist.storageClassName }}
+  storageClassName: {{ $persist.storageClassName | quote }}
+  {{- end }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,10 +50,24 @@ spec:
           env:
             - name: LISTEN_ADDR
               value: ":8080"
+            - name: CONTROLPLANE_DB_DRIVER
+              value: {{ $persist.dbDriver | default "sqlite" | quote }}
+            {{- if $persist.enabled }}
+            - name: CONTROLPLANE_DB_DSN
+              value: {{ $persist.dbDSN | default "file:/data/pulsefn-controlplane.db?_pragma=journal_mode(WAL)" | quote }}
+            {{- else }}
+            - name: CONTROLPLANE_DB_DSN
+              value: {{ $persist.dbDSN | default "file:/tmp/pulsefn-controlplane.db?_pragma=journal_mode(WAL)" | quote }}
+            {{- end }}
             {{- if .Values.orchestration.enabled }}
             - name: ORCHESTRATION_URL
               value: "http://{{ .Release.Name }}-orchestration:{{ .Values.orchestration.servicePort | default 8080 }}"
             {{- end }}
+          {{- if $persist.enabled }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -45,6 +80,12 @@ spec:
               port: 8080
             initialDelaySeconds: 3
             periodSeconds: 5
+      {{- if $persist.enabled }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-controlplane-data
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

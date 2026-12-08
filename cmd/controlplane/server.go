@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/qtopierw/cloudnative-devops/pkg/workflow"
@@ -24,6 +23,14 @@ type DaprConfig struct {
 	AppProtocol string `json:"appProtocol,omitempty"`
 }
 
+// TrafficTarget defines a Knative Service revision traffic split entry.
+type TrafficTarget struct {
+	RevisionName   string `json:"revisionName,omitempty"`
+	Tag            string `json:"tag,omitempty"`
+	Percent        int    `json:"percent"`
+	LatestRevision bool   `json:"latestRevision,omitempty"`
+}
+
 // FunctionSpec defines a function managed by the ControlPlane.
 type FunctionSpec struct {
 	Name              string            `json:"name"`
@@ -36,6 +43,7 @@ type FunctionSpec struct {
 	Labels            map[string]string `json:"labels,omitempty"`
 	Env               map[string]string `json:"env,omitempty"`
 	Dapr              *DaprConfig       `json:"dapr,omitempty"`
+	Traffic           []TrafficTarget   `json:"traffic,omitempty"`
 }
 
 // ArgoCDAppRequest defines parameters to render an ArgoCD Application manifest.
@@ -50,27 +58,24 @@ type ArgoCDAppRequest struct {
 
 // Server implements the PulseFn ControlPlane management API.
 type Server struct {
-	mu               sync.RWMutex
-	functions        map[string]FunctionSpec
-	workflows        map[string]workflow.WorkflowSpec
+	store            Store
 	orchestrationURL string
 	client           *http.Client
 	logger           *slog.Logger
 }
 
-// NewServer creates a PulseFn ControlPlane Server.
-func NewServer(orchestrationURL string, logger *slog.Logger) *Server {
+// NewServer creates a PulseFn ControlPlane Server backed by store.
+func NewServer(store Store, orchestrationURL string, logger *slog.Logger) *Server {
 	return &Server{
-		functions:        make(map[string]FunctionSpec),
-		workflows:        make(map[string]workflow.WorkflowSpec),
+		store:            store,
 		orchestrationURL: strings.TrimRight(orchestrationURL, "/"),
 		client:           &http.Client{Timeout: 10 * time.Second},
 		logger:           logger,
 	}
 }
 
-// RegisterFunction validates and stores a function definition.
-func (s *Server) RegisterFunction(fn FunctionSpec) error {
+// RegisterFunction validates and persists a function definition.
+func (s *Server) RegisterFunction(ctx context.Context, fn FunctionSpec) error {
 	if fn.Name == "" || fn.Image == "" {
 		return errors.New("function name and image are required")
 	}
@@ -86,18 +91,17 @@ func (s *Server) RegisterFunction(fn FunctionSpec) error {
 	if fn.MaxScale == 0 {
 		fn.MaxScale = 10
 	}
-
-	s.mu.Lock()
-	s.functions[fn.Name] = fn
-	s.mu.Unlock()
-	return nil
+	return s.store.SaveFunction(ctx, fn)
 }
 
-// RenderHelmValuesYAML renders all registered functions into charts/pulsefn values YAML.
-func (s *Server) RenderHelmValuesYAML() ([]byte, error) {
-	s.mu.RLock()
-	fnMap := make(map[string]map[string]any, len(s.functions))
-	for name, fn := range s.functions {
+// RenderHelmValuesYAML renders all persisted functions into charts/pulsefn values YAML.
+func (s *Server) RenderHelmValuesYAML(ctx context.Context) ([]byte, error) {
+	list, err := s.store.ListFunctions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	fnMap := make(map[string]map[string]any, len(list))
+	for _, fn := range list {
 		entry := map[string]any{
 			"mode":     fn.Mode,
 			"image":    fn.Image,
@@ -119,10 +123,11 @@ func (s *Server) RenderHelmValuesYAML() ([]byte, error) {
 		if fn.Dapr != nil && fn.Dapr.Enabled {
 			entry["dapr"] = fn.Dapr
 		}
-		fnMap[name] = entry
+		if len(fn.Traffic) > 0 {
+			entry["traffic"] = fn.Traffic
+		}
+		fnMap[fn.Name] = entry
 	}
-	s.mu.RUnlock()
-
 	return yaml.Marshal(map[string]any{"functions": fnMap})
 }
 
@@ -178,7 +183,7 @@ func RenderArgoCDApplicationYAML(req ArgoCDAppRequest) ([]byte, error) {
 	return yaml.Marshal(app)
 }
 
-// RegisterWorkflow validates, stores, and optionally syncs a workflow to orchestration.
+// RegisterWorkflow validates, persists, and optionally syncs a workflow to orchestration.
 func (s *Server) RegisterWorkflow(ctx context.Context, wf workflow.WorkflowSpec) error {
 	if err := workflow.ValidateWorkflow(wf); err != nil {
 		return err
@@ -188,10 +193,7 @@ func (s *Server) RegisterWorkflow(ctx context.Context, wf workflow.WorkflowSpec)
 			return err
 		}
 	}
-	s.mu.Lock()
-	s.workflows[wf.Name] = wf
-	s.mu.Unlock()
-	return nil
+	return s.store.SaveWorkflow(ctx, wf)
 }
 
 func (s *Server) syncWorkflowToOrchestration(ctx context.Context, wf workflow.WorkflowSpec) error {
@@ -215,16 +217,59 @@ func (s *Server) syncWorkflowToOrchestration(ctx context.Context, wf workflow.Wo
 	return nil
 }
 
+// SetTraffic updates a persisted function's Knative traffic split rules.
+func (s *Server) SetTraffic(ctx context.Context, name string, targets []TrafficTarget) error {
+	if len(targets) == 0 {
+		return errors.New("traffic targets cannot be empty")
+	}
+	total := 0
+	for _, t := range targets {
+		if t.Percent < 0 || t.Percent > 100 {
+			return fmt.Errorf("invalid traffic percent %d: must be 0..100", t.Percent)
+		}
+		total += t.Percent
+	}
+	if total != 100 {
+		return fmt.Errorf("traffic percents must sum to 100, got %d", total)
+	}
+
+	fn, ok, err := s.store.GetFunction(ctx, name)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("function %q not found", name)
+	}
+	fn.Traffic = targets
+	return s.store.SaveFunction(ctx, fn)
+}
+
 // Handler returns the HTTP handler for the ControlPlane API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/functions", s.handleRegisterFunction)
 	mux.HandleFunc("GET /v1/functions", s.handleListFunctions)
+	mux.HandleFunc("POST /v1/functions/{name}/traffic", s.handleSetTraffic)
 	mux.HandleFunc("POST /v1/functions/render-helm", s.handleRenderHelm)
 	mux.HandleFunc("POST /v1/gitops/argocd-app", s.handleArgoCDApp)
 	mux.HandleFunc("POST /v1/workflows", s.handleRegisterWorkflow)
 	mux.HandleFunc("GET /v1/workflows/{name}", s.handleGetWorkflow)
 	return mux
+}
+
+func (s *Server) handleSetTraffic(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Traffic []TrafficTarget `json:"traffic"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.SetTraffic(r.Context(), r.PathValue("name"), req.Traffic); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w, http.StatusOK, map[string]any{"status": "updated", "name": r.PathValue("name"), "traffic": req.Traffic})
 }
 
 func (s *Server) handleRegisterFunction(w http.ResponseWriter, r *http.Request) {
@@ -233,25 +278,27 @@ func (s *Server) handleRegisterFunction(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.RegisterFunction(fn); err != nil {
+	if err := s.RegisterFunction(r.Context(), fn); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeOK(w, http.StatusOK, map[string]string{"status": "registered", "name": fn.Name})
 }
 
-func (s *Server) handleListFunctions(w http.ResponseWriter, _ *http.Request) {
-	s.mu.RLock()
-	list := make([]FunctionSpec, 0, len(s.functions))
-	for _, fn := range s.functions {
-		list = append(list, fn)
+func (s *Server) handleListFunctions(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListFunctions(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
 	}
-	s.mu.RUnlock()
+	if list == nil {
+		list = []FunctionSpec{}
+	}
 	writeOK(w, http.StatusOK, map[string]any{"functions": list})
 }
 
-func (s *Server) handleRenderHelm(w http.ResponseWriter, _ *http.Request) {
-	out, err := s.RenderHelmValuesYAML()
+func (s *Server) handleRenderHelm(w http.ResponseWriter, r *http.Request) {
+	out, err := s.RenderHelmValuesYAML(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -291,10 +338,11 @@ func (s *Server) handleRegisterWorkflow(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	s.mu.RLock()
-	wf, ok := s.workflows[name]
-	s.mu.RUnlock()
+	wf, ok, err := s.store.GetWorkflow(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if !ok {
 		writeErr(w, http.StatusNotFound, "workflow not found")
 		return

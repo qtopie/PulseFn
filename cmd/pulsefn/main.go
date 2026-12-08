@@ -76,6 +76,14 @@ type KnativeDeploySpec struct {
 	Options   *KnativeDeployOptions `json:"options,omitempty"`
 }
 
+// TrafficTarget defines a Knative Service revision traffic split entry.
+type TrafficTarget struct {
+	RevisionName   string `json:"revisionName,omitempty"`
+	Tag            string `json:"tag,omitempty"`
+	Percent        int    `json:"percent"`
+	LatestRevision bool   `json:"latestRevision,omitempty"`
+}
+
 // FunctionManifest defines the minimal developer-facing FaaS declaration,
 // natively supporting both PulseFn f.yaml and Knative Functions func.yaml.
 type FunctionManifest struct {
@@ -95,6 +103,7 @@ type FunctionManifest struct {
 	NodeSelector      map[string]string  `json:"node_selector,omitempty"`
 	Triggers          []TriggerSpec      `json:"triggers,omitempty"`
 	Dapr              *DaprSpec          `json:"dapr,omitempty"`
+	Traffic           []TrafficTarget    `json:"traffic,omitempty"`
 	Run               *KnativeRunSpec    `json:"run,omitempty"`
 	Deploy            *KnativeDeploySpec `json:"deploy,omitempty"`
 }
@@ -335,6 +344,9 @@ func RenderHelmValues(manifests []FunctionManifest) ([]byte, error) {
 				entry["asyncTriggers"] = asyncTriggers
 			}
 		}
+		if len(m.Traffic) > 0 {
+			entry["traffic"] = m.Traffic
+		}
 		fnMap[m.Name] = entry
 	}
 	return yaml.Marshal(map[string]any{"functions": fnMap})
@@ -403,9 +415,18 @@ func RenderTFVars(manifests []FunctionManifest) ([]byte, error) {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: pulsefn <validate|render> [-f <faas.json|f.yml>]")
+		return errors.New("usage: pulsefn <validate|render|init|dev|invoke> [flags]")
 	}
 	sub := args[0]
+	switch sub {
+	case "init":
+		return runInit(args[1:])
+	case "invoke":
+		return runInvoke(args[1:])
+	case "dev":
+		return runDev(args[1:])
+	}
+
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
 	filePath := fs.String("f", "", "path to faas.json or f.yml manifest (auto-detected if omitted)")
 	format := fs.String("format", "tfvars", "render output format: tfvars or helm")
