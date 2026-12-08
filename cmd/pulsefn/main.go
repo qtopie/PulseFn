@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-var defaultManifestCandidates = []string{"faas.json", "f.yml", "faas.yaml"}
+var defaultManifestCandidates = []string{"f.yaml", "faas.json", "f.yml", "func.yaml", "faas.yaml"}
 
 // TriggerSpec defines a declarative trigger (http, cloudevents, sqs, or generic keda).
 type TriggerSpec struct {
@@ -39,22 +39,64 @@ type DaprSpec struct {
 	EnableAPILogging bool   `json:"enable_api_logging,omitempty"`
 }
 
-// FunctionManifest defines the minimal developer-facing FaaS declaration.
+// KnativeEnv mirrors Knative func.yaml run.envs entries.
+type KnativeEnv struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// KnativeRunSpec mirrors Knative func.yaml run configuration.
+type KnativeRunSpec struct {
+	Envs []KnativeEnv `json:"envs,omitempty"`
+}
+
+// KnativeLabel mirrors Knative func.yaml deploy.labels entries.
+type KnativeLabel struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// KnativeScaleOptions mirrors Knative func.yaml deploy.options.scale.
+type KnativeScaleOptions struct {
+	Min    *int     `json:"min,omitempty"`
+	Max    *int     `json:"max,omitempty"`
+	Metric string   `json:"metric,omitempty"`
+	Target *float64 `json:"target,omitempty"`
+}
+
+// KnativeDeployOptions mirrors Knative func.yaml deploy.options.
+type KnativeDeployOptions struct {
+	Scale *KnativeScaleOptions `json:"scale,omitempty"`
+}
+
+// KnativeDeploySpec mirrors Knative func.yaml deploy configuration.
+type KnativeDeploySpec struct {
+	Namespace string                `json:"namespace,omitempty"`
+	Labels    []KnativeLabel        `json:"labels,omitempty"`
+	Options   *KnativeDeployOptions `json:"options,omitempty"`
+}
+
+// FunctionManifest defines the minimal developer-facing FaaS declaration,
+// natively supporting both PulseFn f.yaml and Knative Functions func.yaml.
 type FunctionManifest struct {
-	Name              string            `json:"name"`
-	Mode              string            `json:"mode,omitempty"`
-	Image             string            `json:"image"`
-	Port              int               `json:"port,omitempty"`
-	MinScale          int               `json:"min_scale,omitempty"`
-	MaxScale          int               `json:"max_scale,omitempty"`
-	TargetConcurrency int               `json:"target_concurrency,omitempty"`
-	TimeoutSeconds    int               `json:"timeout_seconds,omitempty"`
-	Labels            map[string]string `json:"labels,omitempty"`
-	Env               map[string]string `json:"env,omitempty"`
-	RuntimeCls        string            `json:"runtime_class_name,omitempty"`
-	NodeSelector      map[string]string `json:"node_selector,omitempty"`
-	Triggers          []TriggerSpec     `json:"triggers,omitempty"`
-	Dapr              *DaprSpec         `json:"dapr,omitempty"`
+	SpecVersion       string             `json:"specVersion,omitempty"`
+	Name              string             `json:"name"`
+	Runtime           string             `json:"runtime,omitempty"`
+	Mode              string             `json:"mode,omitempty"`
+	Image             string             `json:"image"`
+	Port              int                `json:"port,omitempty"`
+	MinScale          int                `json:"min_scale,omitempty"`
+	MaxScale          int                `json:"max_scale,omitempty"`
+	TargetConcurrency int                `json:"target_concurrency,omitempty"`
+	TimeoutSeconds    int                `json:"timeout_seconds,omitempty"`
+	Labels            map[string]string  `json:"labels,omitempty"`
+	Env               map[string]string  `json:"env,omitempty"`
+	RuntimeCls        string             `json:"runtime_class_name,omitempty"`
+	NodeSelector      map[string]string  `json:"node_selector,omitempty"`
+	Triggers          []TriggerSpec      `json:"triggers,omitempty"`
+	Dapr              *DaprSpec          `json:"dapr,omitempty"`
+	Run               *KnativeRunSpec    `json:"run,omitempty"`
+	Deploy            *KnativeDeploySpec `json:"deploy,omitempty"`
 }
 
 // ResolveManifestPath returns explicit if non-empty, otherwise probes defaultManifestCandidates.
@@ -84,7 +126,50 @@ func LoadManifest(path string) (FunctionManifest, error) {
 	return m, nil
 }
 
+func mergeKnativeFuncFields(m FunctionManifest) FunctionManifest {
+	if m.Run != nil && len(m.Run.Envs) > 0 {
+		if m.Env == nil {
+			m.Env = make(map[string]string, len(m.Run.Envs))
+		}
+		for _, e := range m.Run.Envs {
+			if e.Name != "" {
+				if _, exists := m.Env[e.Name]; !exists {
+					m.Env[e.Name] = e.Value
+				}
+			}
+		}
+	}
+	if m.Deploy != nil {
+		if len(m.Deploy.Labels) > 0 {
+			if m.Labels == nil {
+				m.Labels = make(map[string]string, len(m.Deploy.Labels))
+			}
+			for _, lbl := range m.Deploy.Labels {
+				if lbl.Key != "" {
+					if _, exists := m.Labels[lbl.Key]; !exists {
+						m.Labels[lbl.Key] = lbl.Value
+					}
+				}
+			}
+		}
+		if m.Deploy.Options != nil && m.Deploy.Options.Scale != nil {
+			sc := m.Deploy.Options.Scale
+			if m.MinScale == 0 && sc.Min != nil {
+				m.MinScale = *sc.Min
+			}
+			if m.MaxScale == 0 && sc.Max != nil {
+				m.MaxScale = *sc.Max
+			}
+			if m.TargetConcurrency == 0 && sc.Target != nil {
+				m.TargetConcurrency = int(*sc.Target)
+			}
+		}
+	}
+	return m
+}
+
 func normalizeAndValidate(m FunctionManifest) (FunctionManifest, error) {
+	m = mergeKnativeFuncFields(m)
 	if m.Name == "" {
 		return m, errors.New("manifest missing required field: name")
 	}

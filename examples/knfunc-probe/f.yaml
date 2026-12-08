@@ -1,0 +1,19 @@
+specVersion: 0.36.0
+name: knfunc-probe
+runtime: go
+image: pulsefn/knfunc-probe:latest
+run:
+  envs:
+    - name: LOG_LEVEL
+      value: info
+deploy:
+  namespace: pulsefn-e2e-verify
+  labels:
+    - key: app.kubernetes.io/component
+      value: knative-function
+  options:
+    scale:
+      min: 0
+      max: 5
+      metric: concurrency
+      target: 10

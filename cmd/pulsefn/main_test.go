@@ -281,3 +281,64 @@ func TestRenderHelmValues_WithDaprAndFormatFlag(t *testing.T) {
 		t.Fatal("expected error for unsupported render format")
 	}
 }
+
+// SPEC-KNFN-001: Native f.yaml / Knative func.yaml parsing and Helm rendering
+func TestKnativeFuncYAML_NativeSupport(t *testing.T) {
+	dir := t.TempDir()
+	fPath := filepath.Join(dir, "f.yaml")
+	content := `specVersion: 0.36.0
+name: kn-order-fn
+runtime: go
+image: pulsefn/kn-order-fn:v1
+run:
+  envs:
+    - name: LOG_LEVEL
+      value: debug
+deploy:
+  labels:
+    - key: team
+      value: core
+  options:
+    scale:
+      min: 1
+      max: 25
+      target: 15
+dapr:
+  enabled: true
+`
+	if err := os.WriteFile(fPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := LoadManifest(fPath)
+	if err != nil {
+		t.Fatalf("LoadManifest failed: %v", err)
+	}
+	out, err := RenderHelmValues([]FunctionManifest{m})
+	if err != nil {
+		t.Fatalf("RenderHelmValues failed: %v", err)
+	}
+
+	var parsed struct {
+		Functions map[string]struct {
+			Mode              string            `json:"mode"`
+			MinScale          int               `json:"minScale"`
+			MaxScale          int               `json:"maxScale"`
+			TargetConcurrency int               `json:"targetConcurrency"`
+			Env               map[string]string `json:"env"`
+			Labels            map[string]string `json:"labels"`
+			Dapr              struct {
+				Enabled bool `json:"enabled"`
+			} `json:"dapr"`
+		} `json:"functions"`
+	}
+	if err := yaml.Unmarshal(out, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	fn := parsed.Functions["kn-order-fn"]
+	if fn.Mode != "sync" || fn.MinScale != 1 || fn.MaxScale != 25 || fn.TargetConcurrency != 15 {
+		t.Fatalf("unexpected scale mapping: %+v", fn)
+	}
+	if fn.Env["LOG_LEVEL"] != "debug" || fn.Labels["team"] != "core" || !fn.Dapr.Enabled {
+		t.Fatalf("unexpected env/labels/dapr mapping: %+v", fn)
+	}
+}

@@ -22,6 +22,8 @@ info() { echo -e "${YELLOW}[HARNESS-INFO]${NC} $1"; }
 [ -f "${FIXTURE}" ] || fail "Missing fixture: ${FIXTURE}"
 [ -f "${REPO_ROOT}/harness/fixtures/pulsefn-dapr-lambda-demo.yaml" ] || fail "Missing Dapr/Lambda fixture"
 [ -f "${REPO_ROOT}/harness/fixtures/pulsefn-helm-demo.yaml" ] || fail "Missing Helm fixture"
+[ -f "${REPO_ROOT}/harness/fixtures/pulsefn-workflow-demo.json" ] || fail "Missing Workflow fixture"
+[ -f "${REPO_ROOT}/harness/fixtures/pulsefn-knfunc-f.yaml" ] || fail "Missing Knative Function f.yaml fixture"
 pass "PulseFn fixtures exist"
 
 # 2. Terraform module & environment validation

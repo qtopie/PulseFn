@@ -1,0 +1,61 @@
+{
+  "name": "order-step-workflow",
+  "comment": "Demo Step Functions workflow mixing sync Task, Choice, Parallel, and Succeed",
+  "startAt": "ValidateOrder",
+  "states": {
+    "ValidateOrder": {
+      "type": "Task",
+      "resource": "http://validate-order.pulsefn-workloads.svc.cluster.local",
+      "retry": [
+        {
+          "maxAttempts": 2,
+          "intervalSeconds": 1,
+          "backoffRate": 2.0
+        }
+      ],
+      "next": "CheckAmount"
+    },
+    "CheckAmount": {
+      "type": "Choice",
+      "choices": [
+        {
+          "variable": "$.amount",
+          "numericGreaterThan": 100,
+          "next": "ParallelNotify"
+        }
+      ],
+      "default": "FastApprove"
+    },
+    "FastApprove": {
+      "type": "Pass",
+      "result": { "approved": true, "channel": "fast" },
+      "end": true
+    },
+    "ParallelNotify": {
+      "type": "Parallel",
+      "branches": [
+        {
+          "startAt": "AuditLog",
+          "states": {
+            "AuditLog": {
+              "type": "Pass",
+              "result": { "audited": true },
+              "end": true
+            }
+          }
+        },
+        {
+          "startAt": "RiskCheck",
+          "states": {
+            "RiskCheck": {
+              "type": "Pass",
+              "result": { "risk": "low" },
+              "end": true
+            }
+          }
+        }
+      ],
+      "end": true
+    }
+  }
+}

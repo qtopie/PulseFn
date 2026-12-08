@@ -1,0 +1,71 @@
+{{- if .Values.orchestration.enabled }}
+{{- $pullPolicy := .Values.orchestration.imagePullPolicy | default .Values.imagePullPolicy }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-orchestration
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: orchestration
+spec:
+  replicas: {{ .Values.orchestration.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: orchestration
+  template:
+    metadata:
+      labels:
+        {{- include "pulsefn.labels" . | nindent 8 }}
+        app.kubernetes.io/component: orchestration
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: {{ .Values.orchestration.dapr.appId | default "pulsefn-orchestration" | quote }}
+        dapr.io/app-port: "8080"
+        dapr.io/app-protocol: "http"
+        dapr.io/log-level: {{ .Values.orchestration.dapr.logLevel | default "info" | quote }}
+    spec:
+      containers:
+        - name: orchestration
+          image: {{ .Values.orchestration.image }}
+          imagePullPolicy: {{ $pullPolicy }}
+          ports:
+            - containerPort: 8080
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: DAPR_STATESTORE
+              value: {{ .Values.orchestration.dapr.stateStore | default "statestore" | quote }}
+            - name: DAPR_PUBSUB
+              value: {{ .Values.orchestration.dapr.pubsub | default "pubsub" | quote }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-orchestration
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pulsefn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: orchestration
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: orchestration
+  ports:
+    - name: http
+      port: {{ .Values.orchestration.servicePort | default 8080 }}
+      targetPort: 8080
+{{- end }}

@@ -62,3 +62,24 @@ mcpGateway:
   imagePullPolicy: ""
   servicePort: 8080
   backends: {}
+
+# Optional ControlPlane (management plane: function/workflow registry + ArgoCD GitOps)
+controlplane:
+  enabled: false
+  replicas: 1
+  image: "pulsefn/controlplane:latest"
+  imagePullPolicy: ""
+  servicePort: 8080
+
+# Optional Step Functions Orchestration Engine (depends on Dapr sidecar)
+orchestration:
+  enabled: false
+  replicas: 1
+  image: "pulsefn/orchestration:latest"
+  imagePullPolicy: ""
+  servicePort: 8080
+  dapr:
+    appId: "pulsefn-orchestration"
+    stateStore: "statestore"
+    pubsub: "pubsub"
+    logLevel: "info"

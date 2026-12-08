@@ -1,0 +1,23 @@
+# PulseFn First-Class Knative Function Manifest (f.yaml / func.yaml compatible)
+specVersion: 0.36.0
+name: order-knative-fn
+runtime: go
+image: pulsefn/order-knative-fn:latest
+run:
+  envs:
+    - name: LOG_LEVEL
+      value: info
+deploy:
+  namespace: pulsefn-workloads
+  labels:
+    - key: app.kubernetes.io/component
+      value: knative-function
+  options:
+    scale:
+      min: 0
+      max: 15
+      metric: concurrency
+      target: 20
+dapr:
+  enabled: true
+  app_id: order-knative-fn
