@@ -20,6 +20,11 @@ func main() {
 
 	orchURL := os.Getenv("ORCHESTRATION_URL")
 	srv := NewServer(store, orchURL, logger)
+	srv.SetGitOpsConfig(GitOpsConfig{
+		RepoPath:   os.Getenv("CONTROLPLANE_GITOPS_REPO"),
+		Branch:     os.Getenv("CONTROLPLANE_GITOPS_BRANCH"),
+		ValuesPath: os.Getenv("CONTROLPLANE_GITOPS_VALUES_PATH"),
+	})
 
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
@@ -29,7 +34,14 @@ func main() {
 	ctx, cancel := pulsefn.SignalContext()
 	defer cancel()
 
-	if err := pulsefn.RunHTTP(ctx, addr, srv.Handler(), logger); err != nil {
+	metrics := pulsefn.NewMetricsRegistry()
+	handler := pulsefn.ObservabilityMiddleware("controlplane", metrics,
+		pulsefn.JWTAuthMiddleware(srv.Handler(), pulsefn.AuthConfig{
+			BearerToken: os.Getenv("PULSEFN_AUTH_TOKEN"),
+			JWTSecret:   os.Getenv("PULSEFN_JWT_SECRET"),
+		}),
+	)
+	if err := pulsefn.RunHTTP(ctx, addr, handler, logger); err != nil {
 		logger.Error("controlplane server exited", "err", err)
 		os.Exit(1)
 	}

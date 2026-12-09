@@ -20,6 +20,8 @@ isolation:
     defaultMemory: "512Mi"
     defaultRequestCpu: "100m"
     defaultRequestMemory: "128Mi"
+  networkPolicy:
+    enabled: false
 
 defaults:
   resources:
@@ -47,6 +49,8 @@ daprComponents:
   redis:
     host: "redis-master.default.svc.cluster.local:6379"
     password: ""
+    secretName: ""
+    secretKey: "redis-password"
   minio:
     endpoint: "http://minio.default.svc.cluster.local:9000"
   aws:
@@ -89,3 +93,15 @@ orchestration:
     stateStore: "statestore"
     pubsub: "pubsub"
     logLevel: "info"
+
+# Optional Multi-Tenant Isolation (Namespace + NetworkPolicy + Dapr Scopes)
+tenants: []
+
+# Optional Observability (Prometheus ServiceMonitor + Loki annotations)
+observability:
+  prometheus:
+    enabled: false
+    interval: "30s"
+    scrapeTimeout: "10s"
+  loki:
+    enabled: false

@@ -28,6 +28,12 @@ spec:
         - name: mcp-gateway
           image: {{ .Values.mcpGateway.image }}
           imagePullPolicy: {{ $pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 8080
           env:

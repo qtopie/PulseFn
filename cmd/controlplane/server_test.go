@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qtopierw/cloudnative-devops/pkg/pulsefn"
 	"github.com/qtopierw/cloudnative-devops/pkg/workflow"
@@ -129,5 +134,168 @@ func TestControlPlane_FunctionsWorkflowsAndPersistence(t *testing.T) {
 	h2.ServeHTTP(helmAfterTraffic, httptest.NewRequest(http.MethodPost, "/v1/functions/render-helm", nil))
 	if !strings.Contains(helmAfterTraffic.Body.String(), "order-fn-00001") || !strings.Contains(helmAfterTraffic.Body.String(), "tag: canary") {
 		t.Fatalf("expected traffic split in rendered helm values: %s", helmAfterTraffic.Body.String())
+	}
+}
+
+// SPEC-GITOPS-001 & SPEC-GITOPS-002: GitOps reconciler and function status
+func TestControlPlane_GitOpsReconcileAndStatus(t *testing.T) {
+	repoDir := t.TempDir()
+	initCmd := exec.Command("git", "init", repoDir)
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v (%s)", err, string(out))
+	}
+
+	store, err := OpenSQLStore("sqlite", filepath.Join(t.TempDir(), "gitops.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLStore failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	srv := NewServer(store, "", slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	srv.SetGitOpsConfig(GitOpsConfig{
+		RepoPath:   repoDir,
+		Branch:     "main",
+		ValuesPath: "charts/pulsefn/values-generated.yaml",
+	})
+
+	if err := srv.RegisterFunction(context.Background(), FunctionSpec{
+		Name:  "hello-fn",
+		Image: "pulsefn/hello:v1",
+	}); err != nil {
+		t.Fatalf("RegisterFunction failed: %v", err)
+	}
+
+	h := srv.Handler()
+	stPending := httptest.NewRecorder()
+	h.ServeHTTP(stPending, httptest.NewRequest(http.MethodGet, "/v1/functions/hello-fn/status", nil))
+	if stPending.Code != http.StatusOK || !strings.Contains(stPending.Body.String(), `"phase":"Pending"`) {
+		t.Fatalf("expected Pending status, got %d %s", stPending.Code, stPending.Body.String())
+	}
+
+	recResp := httptest.NewRecorder()
+	h.ServeHTTP(recResp, httptest.NewRequest(http.MethodPost, "/v1/reconcile", nil))
+	if recResp.Code != http.StatusOK || !strings.Contains(recResp.Body.String(), `"status":"committed"`) {
+		t.Fatalf("expected committed reconcile result, got %d %s", recResp.Code, recResp.Body.String())
+	}
+
+	valsRaw, err := os.ReadFile(filepath.Join(repoDir, "charts/pulsefn/values-generated.yaml"))
+	if err != nil || !strings.Contains(string(valsRaw), "hello-fn") {
+		t.Fatalf("expected hello-fn in gitops values file, err=%v content=%s", err, string(valsRaw))
+	}
+
+	stSynced := httptest.NewRecorder()
+	h.ServeHTTP(stSynced, httptest.NewRequest(http.MethodGet, "/v1/functions/hello-fn/status", nil))
+	if stSynced.Code != http.StatusOK || !strings.Contains(stSynced.Body.String(), `"phase":"Synced"`) {
+		t.Fatalf("expected Synced status, got %d %s", stSynced.Code, stSynced.Body.String())
+	}
+
+	stMissing := httptest.NewRecorder()
+	h.ServeHTTP(stMissing, httptest.NewRequest(http.MethodGet, "/v1/functions/missing/status", nil))
+	if stMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown function, got %d", stMissing.Code)
+	}
+}
+
+// SPEC-PREWARM-001: Scheduled pre-warming minScale evaluation
+func TestControlPlane_ScheduledPrewarm(t *testing.T) {
+	store, err := OpenSQLStore("sqlite", filepath.Join(t.TempDir(), "prewarm.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLStore failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	srv := NewServer(store, "", slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	if err := srv.RegisterFunction(context.Background(), FunctionSpec{
+		Name:  "checkout-api",
+		Image: "pulsefn/checkout:v1",
+		PrewarmSchedules: []PrewarmSchedule{
+			{Name: "daytime", StartHour: 8, EndHour: 22, MinScale: 3},
+		},
+	}); err != nil {
+		t.Fatalf("RegisterFunction failed: %v", err)
+	}
+
+	h := srv.Handler()
+	// Peak hour 10:00 -> minScale=3
+	peakResp := httptest.NewRecorder()
+	h.ServeHTTP(peakResp, httptest.NewRequest(http.MethodPost, "/v1/prewarm/evaluate",
+		bytes.NewReader([]byte(`{"at":"2026-12-09T10:00:00Z"}`))))
+	if peakResp.Code != http.StatusOK || !strings.Contains(peakResp.Body.String(), `"checkout-api":3`) {
+		t.Fatalf("expected minScale=3 at 10:00, got %d %s", peakResp.Code, peakResp.Body.String())
+	}
+
+	// Off-peak hour 23:30 -> minScale=0
+	offResp := httptest.NewRecorder()
+	h.ServeHTTP(offResp, httptest.NewRequest(http.MethodPost, "/v1/prewarm/evaluate",
+		bytes.NewReader([]byte(`{"at":"2026-12-09T23:30:00Z"}`))))
+	if offResp.Code != http.StatusOK || !strings.Contains(offResp.Body.String(), `"checkout-api":0`) {
+		t.Fatalf("expected minScale=0 at 23:30, got %d %s", offResp.Code, offResp.Body.String())
+	}
+
+	_ = time.UTC
+}
+
+// SPEC-MT-002: Tenant isolation, token bucket rate limiting, and metering
+func TestControlPlane_MultiTenantIsolationRateLimitAndMetering(t *testing.T) {
+	store, err := OpenSQLStore("sqlite", filepath.Join(t.TempDir(), "mt.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLStore failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	srv := NewServer(store, "", slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	srv.SetRateLimit(0.001, 2) // allow burst of 2, then 429
+
+	if err := srv.RegisterFunction(context.Background(), FunctionSpec{Name: "fn-a", Tenant: "tenant-a", Image: "img:a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.RegisterFunction(context.Background(), FunctionSpec{Name: "fn-b", Tenant: "tenant-b", Image: "img:b"}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := pulsefn.JWTAuthMiddleware(srv.Handler(), pulsefn.AuthConfig{BearerToken: "tok"})
+
+	// Request 1 & 2 for tenant-a succeed and only see fn-a
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/v1/functions", nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		req.Header.Set("X-Tenant-ID", "tenant-a")
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("req %d expected 200, got %d", i, resp.Code)
+		}
+		if !strings.Contains(resp.Body.String(), "fn-a") || strings.Contains(resp.Body.String(), "fn-b") {
+			t.Fatalf("expected only fn-a for tenant-a, got %s", resp.Body.String())
+		}
+	}
+
+	// Request 3 for tenant-a hits rate limit (429)
+	req3 := httptest.NewRequest(http.MethodGet, "/v1/functions", nil)
+	req3.Header.Set("Authorization", "Bearer tok")
+	req3.Header.Set("X-Tenant-ID", "tenant-a")
+	resp3 := httptest.NewRecorder()
+	h.ServeHTTP(resp3, req3)
+	if resp3.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on burst exceed, got %d", resp3.Code)
+	}
+
+	// Metering for tenant-b
+	mReq := httptest.NewRequest(http.MethodGet, "/v1/metering", nil)
+	mReq.Header.Set("Authorization", "Bearer tok")
+	mReq.Header.Set("X-Tenant-ID", "tenant-b")
+	mResp := httptest.NewRecorder()
+	h.ServeHTTP(mResp, mReq)
+	if mResp.Code != http.StatusOK || !strings.Contains(mResp.Body.String(), `"tenant":"tenant-a"`) {
+		t.Fatalf("expected metering data for tenant-a, got %d %s", mResp.Code, mResp.Body.String())
+	}
+
+	// SPEC-UI-001: Embedded Web Portal Dashboard
+	uiReq := httptest.NewRequest(http.MethodGet, "/ui/", nil)
+	uiReq.Header.Set("Authorization", "Bearer tok")
+	uiResp := httptest.NewRecorder()
+	h.ServeHTTP(uiResp, uiReq)
+	if uiResp.Code != http.StatusOK || !strings.Contains(uiResp.Body.String(), "PulseFn Web Portal") {
+		t.Fatalf("expected 200 Web Portal HTML, got %d", uiResp.Code)
 	}
 }

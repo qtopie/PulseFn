@@ -18,6 +18,7 @@ type Store interface {
 	SaveFunction(ctx context.Context, fn FunctionSpec) error
 	GetFunction(ctx context.Context, name string) (FunctionSpec, bool, error)
 	ListFunctions(ctx context.Context) ([]FunctionSpec, error)
+	UpdateFunctionTraffic(ctx context.Context, name string, targets []TrafficTarget) error
 	SaveWorkflow(ctx context.Context, wf workflow.WorkflowSpec) error
 	GetWorkflow(ctx context.Context, name string) (workflow.WorkflowSpec, bool, error)
 	Close() error
@@ -48,6 +49,10 @@ func OpenSQLStore(driver, dsn string) (*SQLStore, error) {
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open %s store: %w", driver, err)
+	}
+	if driver == "sqlite" {
+		// Prevent SQLITE_BUSY under concurrent writes.
+		db.SetMaxOpenConns(1)
 	}
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
@@ -126,6 +131,42 @@ func (s *SQLStore) ListFunctions(ctx context.Context) ([]FunctionSpec, error) {
 		out = append(out, fn)
 	}
 	return out, rows.Err()
+}
+
+// UpdateFunctionTraffic atomically updates a function's traffic split inside a transaction.
+func (s *SQLStore) UpdateFunctionTraffic(ctx context.Context, name string, targets []TrafficTarget) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT spec_json FROM functions WHERE name = $1`, name).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("function %q not found", name)
+	}
+	if err != nil {
+		return err
+	}
+
+	var fn FunctionSpec
+	if err := json.Unmarshal([]byte(raw), &fn); err != nil {
+		return err
+	}
+	fn.Traffic = targets
+	updatedRaw, err := json.Marshal(fn)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE functions SET spec_json = $1, updated_at = $2 WHERE name = $3`,
+		string(updatedRaw), now, name,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SaveWorkflow upserts a WorkflowSpec by name.

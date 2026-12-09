@@ -30,6 +30,12 @@ spec:
         - name: orchestration
           image: {{ .Values.orchestration.image }}
           imagePullPolicy: {{ $pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 8080
           env:

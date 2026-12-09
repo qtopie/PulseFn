@@ -34,10 +34,11 @@ const (
 
 // WorkflowSpec defines a Step Functions-style state machine.
 type WorkflowSpec struct {
-	Name    string               `json:"name"`
-	Comment string               `json:"comment,omitempty"`
-	StartAt string               `json:"startAt"`
-	States  map[string]StateSpec `json:"states"`
+	Name     string               `json:"name"`
+	Comment  string               `json:"comment,omitempty"`
+	Schedule string               `json:"schedule,omitempty"`
+	StartAt  string               `json:"startAt"`
+	States   map[string]StateSpec `json:"states"`
 }
 
 // BranchSpec defines a sub-state-machine inside a Parallel state.
@@ -70,24 +71,25 @@ type ChoiceRule struct {
 
 // StateSpec defines a single state within a workflow.
 type StateSpec struct {
-	Type        StateType       `json:"type"`
-	Resource    string          `json:"resource,omitempty"`
-	Mode        string          `json:"mode,omitempty"`        // "sync" (default) or "async"
-	Protocol    string          `json:"protocol,omitempty"`    // "http" (default) or "cloudevents"
-	EventType   string          `json:"eventType,omitempty"`   // CloudEvents ce-type
-	EventSource string          `json:"eventSource,omitempty"` // CloudEvents ce-source
-	Topic       string          `json:"topic,omitempty"`       // Dapr pubsub topic for async Task
-	Next        string          `json:"next,omitempty"`
-	End         bool            `json:"end,omitempty"`
-	Default     string          `json:"default,omitempty"`
-	Choices     []ChoiceRule    `json:"choices,omitempty"`
-	Branches    []BranchSpec    `json:"branches,omitempty"`
-	Seconds     int             `json:"seconds,omitempty"`
-	Result      json.RawMessage `json:"result,omitempty"`
-	Retry       []RetryRule     `json:"retry,omitempty"`
-	Catch       []CatchRule     `json:"catch,omitempty"`
-	Error       string          `json:"error,omitempty"`
-	Cause       string          `json:"cause,omitempty"`
+	Type           StateType       `json:"type"`
+	Resource       string          `json:"resource,omitempty"`
+	Mode           string          `json:"mode,omitempty"`        // "sync" (default) or "async"
+	Protocol       string          `json:"protocol,omitempty"`    // "http" (default) or "cloudevents"
+	EventType      string          `json:"eventType,omitempty"`   // CloudEvents ce-type
+	EventSource    string          `json:"eventSource,omitempty"` // CloudEvents ce-source
+	Topic          string          `json:"topic,omitempty"`       // Dapr pubsub topic for async Task
+	Next           string          `json:"next,omitempty"`
+	End            bool            `json:"end,omitempty"`
+	Default        string          `json:"default,omitempty"`
+	Choices        []ChoiceRule    `json:"choices,omitempty"`
+	Branches       []BranchSpec    `json:"branches,omitempty"`
+	Seconds        int             `json:"seconds,omitempty"`
+	TimeoutSeconds int             `json:"timeoutSeconds,omitempty"`
+	Result         json.RawMessage `json:"result,omitempty"`
+	Retry          []RetryRule     `json:"retry,omitempty"`
+	Catch          []CatchRule     `json:"catch,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	Cause          string          `json:"cause,omitempty"`
 }
 
 // StepRecord captures the execution trace of an individual state.
@@ -103,17 +105,18 @@ type StepRecord struct {
 
 // ExecutionRecord stores the full state of a workflow execution in Dapr statestore.
 type ExecutionRecord struct {
-	ID           string          `json:"id"`
-	WorkflowName string          `json:"workflowName"`
-	Status       ExecutionStatus `json:"status"`
-	CurrentState string          `json:"currentState,omitempty"`
-	TaskToken    string          `json:"taskToken,omitempty"`
-	Input        json.RawMessage `json:"input,omitempty"`
-	Output       json.RawMessage `json:"output,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	History      []StepRecord    `json:"history,omitempty"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedAt    time.Time       `json:"updatedAt"`
+	ID               string          `json:"id"`
+	WorkflowName     string          `json:"workflowName"`
+	Status           ExecutionStatus `json:"status"`
+	CurrentState     string          `json:"currentState,omitempty"`
+	TaskToken        string          `json:"taskToken,omitempty"`
+	CallbackDeadline *time.Time      `json:"callbackDeadline,omitempty"`
+	Input            json.RawMessage `json:"input,omitempty"`
+	Output           json.RawMessage `json:"output,omitempty"`
+	Error            string          `json:"error,omitempty"`
+	History          []StepRecord    `json:"history,omitempty"`
+	CreatedAt        time.Time       `json:"createdAt"`
+	UpdatedAt        time.Time       `json:"updatedAt"`
 }
 
 // ValidateWorkflow checks structural invariants of a WorkflowSpec.

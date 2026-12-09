@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qtopierw/cloudnative-devops/pkg/pulsefn"
 	"github.com/qtopierw/cloudnative-devops/pkg/workflow"
 	"sigs.k8s.io/yaml"
 )
@@ -31,19 +32,68 @@ type TrafficTarget struct {
 	LatestRevision bool   `json:"latestRevision,omitempty"`
 }
 
+// PrewarmSchedule defines a time-window minScale pre-warming policy.
+type PrewarmSchedule struct {
+	Name      string `json:"name"`
+	StartHour int    `json:"startHour"`
+	EndHour   int    `json:"endHour"`
+	MinScale  int    `json:"minScale"`
+	Timezone  string `json:"timezone,omitempty"`
+}
+
 // FunctionSpec defines a function managed by the ControlPlane.
 type FunctionSpec struct {
 	Name              string            `json:"name"`
+	Tenant            string            `json:"tenant,omitempty"`
 	Mode              string            `json:"mode,omitempty"`
 	Image             string            `json:"image"`
 	Port              int               `json:"port,omitempty"`
 	MinScale          int               `json:"minScale,omitempty"`
 	MaxScale          int               `json:"maxScale,omitempty"`
 	TargetConcurrency int               `json:"targetConcurrency,omitempty"`
+	TimeoutSeconds    int               `json:"timeoutSeconds,omitempty"`
+	RuntimeClassName  string            `json:"runtimeClassName,omitempty"`
+	NodeSelector      map[string]string `json:"nodeSelector,omitempty"`
+	AsyncTriggers     []map[string]any  `json:"asyncTriggers,omitempty"`
 	Labels            map[string]string `json:"labels,omitempty"`
 	Env               map[string]string `json:"env,omitempty"`
 	Dapr              *DaprConfig       `json:"dapr,omitempty"`
 	Traffic           []TrafficTarget   `json:"traffic,omitempty"`
+	PrewarmSchedules  []PrewarmSchedule `json:"prewarmSchedules,omitempty"`
+}
+
+// EvaluatePrewarmMinScale computes the effective minScale at time now.
+func (fn FunctionSpec) EvaluatePrewarmMinScale(now time.Time) int {
+	if len(fn.PrewarmSchedules) == 0 {
+		return fn.MinScale
+	}
+	active := 0
+	matched := false
+	for _, s := range fn.PrewarmSchedules {
+		t := now.UTC()
+		if s.Timezone != "" {
+			if loc, err := time.LoadLocation(s.Timezone); err == nil {
+				t = now.In(loc)
+			}
+		}
+		h := t.Hour()
+		inWindow := false
+		if s.StartHour <= s.EndHour {
+			inWindow = h >= s.StartHour && h < s.EndHour
+		} else {
+			inWindow = h >= s.StartHour || h < s.EndHour
+		}
+		if inWindow {
+			matched = true
+			if s.MinScale > active {
+				active = s.MinScale
+			}
+		}
+	}
+	if !matched {
+		return 0
+	}
+	return active
 }
 
 // ArgoCDAppRequest defines parameters to render an ArgoCD Application manifest.
@@ -60,6 +110,9 @@ type ArgoCDAppRequest struct {
 type Server struct {
 	store            Store
 	orchestrationURL string
+	reconciler       *GitOpsReconciler
+	limiter          *TenantRateLimiter
+	metering         *MeteringTracker
 	client           *http.Client
 	logger           *slog.Logger
 }
@@ -69,9 +122,21 @@ func NewServer(store Store, orchestrationURL string, logger *slog.Logger) *Serve
 	return &Server{
 		store:            store,
 		orchestrationURL: strings.TrimRight(orchestrationURL, "/"),
+		reconciler:       NewGitOpsReconciler(GitOpsConfig{}),
+		metering:         NewMeteringTracker(),
 		client:           &http.Client{Timeout: 10 * time.Second},
 		logger:           logger,
 	}
+}
+
+// SetRateLimit configures per-tenant token bucket rate limiting.
+func (s *Server) SetRateLimit(rate, burst float64) {
+	s.limiter = NewTenantRateLimiter(rate, burst)
+}
+
+// SetGitOpsConfig configures the GitOps reconciler on the server.
+func (s *Server) SetGitOpsConfig(cfg GitOpsConfig) {
+	s.reconciler = NewGitOpsReconciler(cfg)
 }
 
 // RegisterFunction validates and persists a function definition.
@@ -113,6 +178,18 @@ func (s *Server) RenderHelmValuesYAML(ctx context.Context) ([]byte, error) {
 		}
 		if fn.TargetConcurrency > 0 {
 			entry["targetConcurrency"] = fn.TargetConcurrency
+		}
+		if fn.TimeoutSeconds > 0 {
+			entry["timeoutSeconds"] = fn.TimeoutSeconds
+		}
+		if fn.RuntimeClassName != "" {
+			entry["runtimeClassName"] = fn.RuntimeClassName
+		}
+		if len(fn.NodeSelector) > 0 {
+			entry["nodeSelector"] = fn.NodeSelector
+		}
+		if len(fn.AsyncTriggers) > 0 {
+			entry["asyncTriggers"] = fn.AsyncTriggers
 		}
 		if len(fn.Labels) > 0 {
 			entry["labels"] = fn.Labels
@@ -232,16 +309,7 @@ func (s *Server) SetTraffic(ctx context.Context, name string, targets []TrafficT
 	if total != 100 {
 		return fmt.Errorf("traffic percents must sum to 100, got %d", total)
 	}
-
-	fn, ok, err := s.store.GetFunction(ctx, name)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("function %q not found", name)
-	}
-	fn.Traffic = targets
-	return s.store.SaveFunction(ctx, fn)
+	return s.store.UpdateFunctionTraffic(ctx, name, targets)
 }
 
 // Handler returns the HTTP handler for the ControlPlane API.
@@ -249,12 +317,18 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/functions", s.handleRegisterFunction)
 	mux.HandleFunc("GET /v1/functions", s.handleListFunctions)
+	mux.HandleFunc("GET /v1/functions/{name}/status", s.handleFunctionStatus)
 	mux.HandleFunc("POST /v1/functions/{name}/traffic", s.handleSetTraffic)
 	mux.HandleFunc("POST /v1/functions/render-helm", s.handleRenderHelm)
+	mux.HandleFunc("POST /v1/reconcile", s.handleReconcile)
+	mux.HandleFunc("POST /v1/prewarm/evaluate", s.handleEvaluatePrewarm)
 	mux.HandleFunc("POST /v1/gitops/argocd-app", s.handleArgoCDApp)
 	mux.HandleFunc("POST /v1/workflows", s.handleRegisterWorkflow)
 	mux.HandleFunc("GET /v1/workflows/{name}", s.handleGetWorkflow)
-	return mux
+	mux.HandleFunc("GET /v1/metering", s.handleMetering)
+	mux.HandleFunc("GET /ui/", s.handlePortalUI)
+	mux.HandleFunc("GET /ui", s.handlePortalUI)
+	return s.MultiTenantMiddleware(mux)
 }
 
 func (s *Server) handleSetTraffic(w http.ResponseWriter, r *http.Request) {
@@ -278,6 +352,11 @@ func (s *Server) handleRegisterFunction(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if fn.Tenant == "" {
+		if claims, ok := pulsefn.TenantFromContext(r.Context()); ok && claims.TenantID != "" {
+			fn.Tenant = claims.TenantID
+		}
+	}
 	if err := s.RegisterFunction(r.Context(), fn); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -291,10 +370,30 @@ func (s *Server) handleListFunctions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if claims, ok := pulsefn.TenantFromContext(r.Context()); ok && claims.TenantID != "" {
+		filtered := make([]FunctionSpec, 0, len(list))
+		for _, fn := range list {
+			if fn.Tenant == "" || fn.Tenant == claims.TenantID {
+				filtered = append(filtered, fn)
+			}
+		}
+		list = filtered
+	}
 	if list == nil {
 		list = []FunctionSpec{}
 	}
 	writeOK(w, http.StatusOK, map[string]any{"functions": list})
+}
+
+func (s *Server) handleMetering(w http.ResponseWriter, _ *http.Request) {
+	var items []TenantMetering
+	if s.metering != nil {
+		items = s.metering.Snapshot()
+	}
+	if items == nil {
+		items = []TenantMetering{}
+	}
+	writeOK(w, http.StatusOK, map[string]any{"metering": items})
 }
 
 func (s *Server) handleRenderHelm(w http.ResponseWriter, r *http.Request) {
@@ -306,6 +405,81 @@ func (s *Server) handleRenderHelm(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
+}
+
+func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListFunctions(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out, err := s.RenderHelmValuesYAML(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	names := make([]string, 0, len(list))
+	for _, fn := range list {
+		names = append(names, fn.Name)
+	}
+	res, err := s.reconciler.Reconcile(r.Context(), out, names)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, http.StatusOK, res)
+}
+
+func (s *Server) handleFunctionStatus(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	_, ok, err := s.store.GetFunction(r.Context(), name)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !ok {
+		writeErr(w, http.StatusNotFound, "function not found")
+		return
+	}
+	writeOK(w, http.StatusOK, s.reconciler.GetFunctionStatus(name))
+}
+
+func (s *Server) handleEvaluatePrewarm(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	if r.Body != nil {
+		var req struct {
+			At string `json:"at"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.At != "" {
+			parsed, parseErr := time.Parse(time.RFC3339, req.At)
+			if parseErr != nil {
+				writeErr(w, http.StatusBadRequest, "invalid RFC3339 'at' timestamp")
+				return
+			}
+			now = parsed
+		}
+	}
+	list, err := s.store.ListFunctions(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updated := make(map[string]int)
+	for _, fn := range list {
+		if len(fn.PrewarmSchedules) == 0 {
+			continue
+		}
+		targetMin := fn.EvaluatePrewarmMinScale(now)
+		updated[fn.Name] = targetMin
+		if targetMin != fn.MinScale {
+			fn.MinScale = targetMin
+			if err := s.store.SaveFunction(r.Context(), fn); err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+	}
+	writeOK(w, http.StatusOK, map[string]any{"evaluatedAt": now.Format(time.RFC3339), "minScale": updated})
 }
 
 func (s *Server) handleArgoCDApp(w http.ResponseWriter, r *http.Request) {

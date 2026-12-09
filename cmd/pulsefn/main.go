@@ -415,7 +415,7 @@ func RenderTFVars(manifests []FunctionManifest) ([]byte, error) {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: pulsefn <validate|render|init|dev|invoke> [flags]")
+		return errors.New("usage: pulsefn <validate|render|init|dev|invoke|deploy|logs|build> [flags]")
 	}
 	sub := args[0]
 	switch sub {
@@ -425,6 +425,12 @@ func run(args []string) error {
 		return runInvoke(args[1:])
 	case "dev":
 		return runDev(args[1:])
+	case "deploy":
+		return runDeploy(args[1:])
+	case "logs":
+		return runLogs(args[1:])
+	case "build":
+		return runBuild(args[1:])
 	}
 
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)

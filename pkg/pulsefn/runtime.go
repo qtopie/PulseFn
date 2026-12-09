@@ -5,6 +5,7 @@ package pulsefn
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -22,6 +24,33 @@ const defaultShutdownTimeout = 5 * time.Second
 func NewLogger(service string) *slog.Logger {
 	h := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 	return slog.New(h).With("service", service)
+}
+
+// AuthMiddleware enforces Bearer token authentication using constant-time
+// comparison when expectedToken is non-empty. Requests to /healthz are always
+// permitted for Kubernetes liveness/readiness probes.
+func AuthMiddleware(next http.Handler, expectedToken string) http.Handler {
+	if expectedToken == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(auth, prefix) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		token := strings.TrimPrefix(auth, prefix)
+		if subtle.ConstantTimeCompare([]byte(token), []byte(expectedToken)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // WrapHandler mounts standard /healthz liveness/readiness probes alongside

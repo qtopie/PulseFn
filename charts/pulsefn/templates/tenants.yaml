@@ -1,0 +1,49 @@
+{{- range $tenant := .Values.tenants }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $tenant.namespace | default (printf "pulsefn-tenant-%s" $tenant.name) }}
+  labels:
+    {{- include "pulsefn.labels" $ | nindent 4 }}
+    pulsefn.dev/tenant: {{ $tenant.name | quote }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $tenant.name }}-isolation
+  namespace: {{ $tenant.namespace | default (printf "pulsefn-tenant-%s" $tenant.name) }}
+  labels:
+    {{- include "pulsefn.labels" $ | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+        - podSelector: {}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+        - podSelector: {}
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: {{ $tenant.name }}-statestore
+  namespace: {{ $tenant.namespace | default (printf "pulsefn-tenant-%s" $tenant.name) }}
+  labels:
+    {{- include "pulsefn.labels" $ | nindent 4 }}
+spec:
+  type: state.in-memory
+  version: v1
+  metadata: []
+scopes:
+  - {{ printf "%s-worker" $tenant.name | quote }}
+{{- end }}

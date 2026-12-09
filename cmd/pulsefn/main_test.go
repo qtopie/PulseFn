@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -379,5 +381,87 @@ func TestCLI_InitAndInvoke(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"reply":"pong"`) {
 		t.Fatalf("unexpected invoke output: %s", out.String())
+	}
+}
+
+// SPEC-CLI-001 & SPEC-CLI-002: pulsefn deploy & pulsefn logs
+func TestCLI_DeployAndLogs(t *testing.T) {
+	var registered, reconciled bool
+	cpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/functions":
+			registered = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"registered"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/reconcile":
+			reconciled = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"dry-run"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cpSrv.Close()
+
+	m := FunctionManifest{
+		Name:  "deploy-fn",
+		Mode:  "sync",
+		Image: "pulsefn/deploy-fn:v1",
+		Port:  8080,
+	}
+	var out bytes.Buffer
+	if err := DeployManifest(context.Background(), m, DeployOptions{
+		ControlPlaneURL: cpSrv.URL,
+		Reconcile:       true,
+	}, &out); err != nil {
+		t.Fatalf("DeployManifest failed: %v", err)
+	}
+	if !registered || !reconciled {
+		t.Fatalf("expected register and reconcile calls, got registered=%v reconciled=%v", registered, reconciled)
+	}
+
+	var gotCmd string
+	var gotArgs []string
+	runner := func(_ context.Context, _ string, w io.Writer, name string, args ...string) error {
+		gotCmd = name
+		gotArgs = args
+		_, _ = w.Write([]byte("2026-12-09 log line 1\n"))
+		return nil
+	}
+	var logOut bytes.Buffer
+	if err := FetchLogs(context.Background(), runner, "hello-fn", "prod", 50, false, &logOut); err != nil {
+		t.Fatalf("FetchLogs failed: %v", err)
+	}
+	if gotCmd != "kubectl" || !slices.Contains(gotArgs, "serving.knative.dev/service=hello-fn") || !slices.Contains(gotArgs, "--tail=50") {
+		t.Fatalf("unexpected kubectl logs invocation: cmd=%s args=%v", gotCmd, gotArgs)
+	}
+	if !strings.Contains(logOut.String(), "log line 1") {
+		t.Fatalf("unexpected log output: %s", logOut.String())
+	}
+}
+
+// SPEC-POLY-001: pulsefn build runtime routing (go -> ko, python/node/rust -> pack/docker)
+func TestCLI_PolyglotBuildPlan(t *testing.T) {
+	binGo, argsGo, err := BuildPlan(FunctionManifest{Name: "go-fn", Runtime: "go", Image: "img:go"}, false, "")
+	if err != nil || binGo != "ko" || !slices.Contains(argsGo, "--local") {
+		t.Fatalf("expected ko build --local, got bin=%s args=%v err=%v", binGo, argsGo, err)
+	}
+
+	binPy, argsPy, err := BuildPlan(FunctionManifest{Name: "py-fn", Runtime: "python3.11", Image: "img:py"}, true, "")
+	if err != nil || binPy != "pack" || !slices.Contains(argsPy, "--publish") {
+		t.Fatalf("expected pack build --publish, got bin=%s args=%v err=%v", binPy, argsPy, err)
+	}
+
+	binNodeDocker, argsNodeDocker, err := BuildPlan(FunctionManifest{Name: "js-fn", Runtime: "nodejs20", Image: "img:js"}, false, "docker")
+	if err != nil || binNodeDocker != "docker" || !slices.Contains(argsNodeDocker, "build") {
+		t.Fatalf("expected docker build, got bin=%s args=%v err=%v", binNodeDocker, argsNodeDocker, err)
+	}
+
+	var out bytes.Buffer
+	if err := BuildManifest(context.Background(), nil, FunctionManifest{Name: "py-fn", Runtime: "python3.11", Image: "img:py"}, ".", false, true, "", &out); err != nil {
+		t.Fatalf("BuildManifest dry-run failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "[dry-run] pack build img:py") {
+		t.Fatalf("unexpected dry-run output: %s", out.String())
 	}
 }

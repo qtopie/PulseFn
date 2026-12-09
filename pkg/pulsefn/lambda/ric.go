@@ -53,7 +53,7 @@ func (s *RuntimeShim) RuntimeHandler() http.Handler {
 // payloads into the Lambda runtime queue and waits for the runtime response.
 func (s *RuntimeShim) InvokeHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 		if err != nil {
 			http.Error(w, "failed to read body", http.StatusBadRequest)
 			return

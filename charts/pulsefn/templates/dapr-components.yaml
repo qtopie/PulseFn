@@ -18,7 +18,12 @@ spec:
   metadata:
     - name: redisHost
       value: {{ .Values.daprComponents.redis.host | quote }}
-    {{- if .Values.daprComponents.redis.password }}
+    {{- if .Values.daprComponents.redis.secretName }}
+    - name: redisPassword
+      secretKeyRef:
+        name: {{ .Values.daprComponents.redis.secretName | quote }}
+        key: {{ .Values.daprComponents.redis.secretKey | default "redis-password" | quote }}
+    {{- else if .Values.daprComponents.redis.password }}
     - name: redisPassword
       value: {{ .Values.daprComponents.redis.password | quote }}
     {{- end }}
@@ -50,7 +55,12 @@ spec:
   metadata:
     - name: redisHost
       value: {{ .Values.daprComponents.redis.host | quote }}
-    {{- if .Values.daprComponents.redis.password }}
+    {{- if .Values.daprComponents.redis.secretName }}
+    - name: redisPassword
+      secretKeyRef:
+        name: {{ .Values.daprComponents.redis.secretName | quote }}
+        key: {{ .Values.daprComponents.redis.secretKey | default "redis-password" | quote }}
+    {{- else if .Values.daprComponents.redis.password }}
     - name: redisPassword
       value: {{ .Values.daprComponents.redis.password | quote }}
     {{- end }}

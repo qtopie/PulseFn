@@ -9,7 +9,11 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,21 +30,82 @@ const (
 
 // Engine executes Step Functions workflows with state persisted in Dapr.
 type Engine struct {
-	store      workflow.StateStore
-	pubsub     workflow.EventPublisher
-	httpClient *http.Client
-	seq        atomic.Uint64
-	logger     *slog.Logger
+	store                  workflow.StateStore
+	pubsub                 workflow.EventPublisher
+	objectStore            workflow.ObjectStore
+	httpClient             *http.Client
+	seq                    atomic.Uint64
+	allowLocalTasks        bool
+	claimCheckBytes        int
+	defaultCallbackTimeout time.Duration
+	dlqTopic               string
+	mu                     sync.RWMutex
+	waitingExecs           map[string]struct{}
+	cronWorkflows          map[string]workflow.WorkflowSpec
+	lastCronMinute         string
+	logger                 *slog.Logger
 }
 
 // NewEngine creates a Dapr-backed Step Functions orchestration Engine.
 func NewEngine(store workflow.StateStore, pubsub workflow.EventPublisher, logger *slog.Logger) *Engine {
-	return &Engine{
-		store:      store,
-		pubsub:     pubsub,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
-		logger:     logger,
+	claimBytes := 65536
+	if raw := os.Getenv("ORCHESTRATION_CLAIM_CHECK_BYTES"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
+			claimBytes = v
+		}
 	}
+	cbTimeout := 5 * time.Minute
+	if raw := os.Getenv("ORCHESTRATION_CALLBACK_TIMEOUT"); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			cbTimeout = d
+		}
+	}
+	dlq := os.Getenv("ORCHESTRATION_DLQ_TOPIC")
+	if dlq == "" {
+		dlq = "workflow-dlq"
+	}
+	var objStore workflow.ObjectStore
+	if osImpl, ok := store.(workflow.ObjectStore); ok {
+		objStore = osImpl
+	}
+	return &Engine{
+		store:                  store,
+		pubsub:                 pubsub,
+		objectStore:            objStore,
+		httpClient:             &http.Client{Timeout: 30 * time.Second},
+		allowLocalTasks:        strings.EqualFold(os.Getenv("PULSEFN_ALLOW_LOCAL_TASKS"), "true"),
+		claimCheckBytes:        claimBytes,
+		defaultCallbackTimeout: cbTimeout,
+		dlqTopic:               dlq,
+		waitingExecs:           make(map[string]struct{}),
+		cronWorkflows:          make(map[string]workflow.WorkflowSpec),
+		logger:                 logger,
+	}
+}
+
+// SetObjectStore configures an external ObjectStore for Claim-Check offloading.
+func (e *Engine) SetObjectStore(os workflow.ObjectStore) {
+	e.objectStore = os
+}
+
+// SetClaimCheckBytes configures the byte threshold for Claim-Check payload offloading.
+func (e *Engine) SetClaimCheckBytes(limit int) {
+	e.claimCheckBytes = limit
+}
+
+// SetDefaultCallbackTimeout configures the fallback callback deadline duration.
+func (e *Engine) SetDefaultCallbackTimeout(d time.Duration) {
+	e.defaultCallbackTimeout = d
+}
+
+// SetDLQTopic configures the Dapr PubSub topic for timed-out/dead-lettered executions.
+func (e *Engine) SetDLQTopic(topic string) {
+	e.dlqTopic = topic
+}
+
+// SetAllowLocalTasks configures whether loopback/local Task URLs are permitted (for unit tests).
+func (e *Engine) SetAllowLocalTasks(allow bool) {
+	e.allowLocalTasks = allow
 }
 
 // RegisterWorkflow validates and persists a workflow definition in Dapr statestore.
@@ -48,7 +113,17 @@ func (e *Engine) RegisterWorkflow(ctx context.Context, wf workflow.WorkflowSpec)
 	if err := workflow.ValidateWorkflow(wf); err != nil {
 		return err
 	}
-	return e.store.SaveState(ctx, workflowKeyPrefix+wf.Name, wf)
+	if err := e.store.SaveState(ctx, workflowKeyPrefix+wf.Name, wf); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if wf.Schedule != "" {
+		e.cronWorkflows[wf.Name] = wf
+	} else {
+		delete(e.cronWorkflows, wf.Name)
+	}
+	e.mu.Unlock()
+	return nil
 }
 
 // GetWorkflow retrieves a workflow definition from Dapr statestore.
@@ -86,7 +161,7 @@ func (e *Engine) StartExecution(ctx context.Context, workflowName string, input 
 		WorkflowName: wf.Name,
 		Status:       workflow.StatusRunning,
 		CurrentState: wf.StartAt,
-		Input:        input,
+		Input:        e.offloadIfLarge(ctx, id, input),
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
@@ -94,13 +169,16 @@ func (e *Engine) StartExecution(ctx context.Context, workflowName string, input 
 		return workflow.ExecutionRecord{}, err
 	}
 
-	e.advanceExecution(ctx, &wf, &rec, input)
+	if err := e.advanceExecution(ctx, &wf, &rec, input); err != nil {
+		return workflow.ExecutionRecord{}, err
+	}
 	return rec, nil
 }
 
-// HandleCallback resumes an execution paused at an async Task state.
+// HandleCallback resumes an execution paused at an async Task state using Dapr ETag optimistic locking.
 func (e *Engine) HandleCallback(ctx context.Context, execID, taskToken string, output json.RawMessage, errMsg string) (workflow.ExecutionRecord, error) {
-	rec, ok, err := e.GetExecution(ctx, execID)
+	rec := workflow.ExecutionRecord{}
+	ok, etag, err := e.store.GetStateWithETag(ctx, executionKeyPrefix+execID, &rec)
 	if err != nil {
 		return workflow.ExecutionRecord{}, err
 	}
@@ -137,15 +215,21 @@ func (e *Engine) HandleCallback(ctx context.Context, execID, taskToken string, o
 			rec.TaskToken = ""
 			rec.Status = workflow.StatusRunning
 			rec.CurrentState = st.Catch[0].Next
-			_ = e.saveExecution(ctx, &rec)
+			if err := e.saveExecutionWithETag(ctx, &rec, etag); err != nil {
+				return workflow.ExecutionRecord{}, err
+			}
 			errPayload, _ := json.Marshal(map[string]string{"error": errMsg})
-			e.advanceExecution(ctx, &wf, &rec, errPayload)
+			if err := e.advanceExecution(ctx, &wf, &rec, errPayload); err != nil {
+				return workflow.ExecutionRecord{}, err
+			}
 			return rec, nil
 		}
 		rec.TaskToken = ""
 		rec.Status = workflow.StatusFailed
 		rec.Error = errMsg
-		_ = e.saveExecution(ctx, &rec)
+		if err := e.saveExecutionWithETag(ctx, &rec, etag); err != nil {
+			return workflow.ExecutionRecord{}, err
+		}
 		return rec, nil
 	}
 
@@ -161,40 +245,52 @@ func (e *Engine) HandleCallback(ctx context.Context, execID, taskToken string, o
 		Output:     output,
 	})
 	rec.TaskToken = ""
+	rec.CallbackDeadline = nil
 	rec.Status = workflow.StatusRunning
+	e.untrackWaiting(execID)
 
 	if st.End || st.Next == "" {
 		rec.Status = workflow.StatusSucceeded
 		rec.CurrentState = ""
 		rec.Output = output
-		_ = e.saveExecution(ctx, &rec)
+		if err := e.saveExecutionWithETag(ctx, &rec, etag); err != nil {
+			return workflow.ExecutionRecord{}, err
+		}
 		return rec, nil
 	}
 
 	rec.CurrentState = st.Next
-	_ = e.saveExecution(ctx, &rec)
-	e.advanceExecution(ctx, &wf, &rec, output)
+	if err := e.saveExecutionWithETag(ctx, &rec, etag); err != nil {
+		return workflow.ExecutionRecord{}, err
+	}
+	if err := e.advanceExecution(ctx, &wf, &rec, output); err != nil {
+		return workflow.ExecutionRecord{}, err
+	}
 	return rec, nil
 }
 
-func (e *Engine) advanceExecution(ctx context.Context, wf *workflow.WorkflowSpec, rec *workflow.ExecutionRecord, payload json.RawMessage) {
+func (e *Engine) advanceExecution(ctx context.Context, wf *workflow.WorkflowSpec, rec *workflow.ExecutionRecord, payload json.RawMessage) error {
 	curr := payload
 	for rec.CurrentState != "" && rec.Status == workflow.StatusRunning {
 		st, ok := wf.States[rec.CurrentState]
 		if !ok {
 			rec.Status = workflow.StatusFailed
 			rec.Error = fmt.Sprintf("state %q not found", rec.CurrentState)
-			_ = e.saveExecution(ctx, rec)
-			return
+			return e.saveExecution(ctx, rec)
 		}
 
 		started := time.Now().UTC()
-		nextState, nextPayload, paused, stepErr := e.executeState(ctx, rec, rec.CurrentState, st, curr)
+		resolvedCurr, err := e.resolveClaimCheck(ctx, curr)
+		if err != nil {
+			rec.Status = workflow.StatusFailed
+			rec.Error = err.Error()
+			return e.saveExecution(ctx, rec)
+		}
+		nextState, nextPayload, paused, stepErr := e.executeState(ctx, rec, rec.CurrentState, st, resolvedCurr)
 		finished := time.Now().UTC()
 
 		if paused {
-			_ = e.saveExecution(ctx, rec)
-			return
+			return e.saveExecution(ctx, rec)
 		}
 
 		if stepErr != nil {
@@ -209,13 +305,14 @@ func (e *Engine) advanceExecution(ctx context.Context, wf *workflow.WorkflowSpec
 			if len(st.Catch) > 0 {
 				rec.CurrentState = st.Catch[0].Next
 				curr, _ = json.Marshal(map[string]string{"error": stepErr.Error()})
-				_ = e.saveExecution(ctx, rec)
+				if err := e.saveExecution(ctx, rec); err != nil {
+					return err
+				}
 				continue
 			}
 			rec.Status = workflow.StatusFailed
 			rec.Error = stepErr.Error()
-			_ = e.saveExecution(ctx, rec)
-			return
+			return e.saveExecution(ctx, rec)
 		}
 
 		rec.History = append(rec.History, workflow.StepRecord{
@@ -231,13 +328,15 @@ func (e *Engine) advanceExecution(ctx context.Context, wf *workflow.WorkflowSpec
 		if st.Type == workflow.StateSucceed || st.End || nextState == "" {
 			rec.Status = workflow.StatusSucceeded
 			rec.CurrentState = ""
-			rec.Output = curr
-			_ = e.saveExecution(ctx, rec)
-			return
+			rec.Output = e.offloadIfLarge(ctx, rec.ID, curr)
+			return e.saveExecution(ctx, rec)
 		}
 		rec.CurrentState = nextState
-		_ = e.saveExecution(ctx, rec)
+		if err := e.saveExecution(ctx, rec); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (e *Engine) executeState(ctx context.Context, rec *workflow.ExecutionRecord, name string, st workflow.StateSpec, input json.RawMessage) (string, json.RawMessage, bool, error) {
@@ -293,6 +392,14 @@ func (e *Engine) executeState(ctx context.Context, rec *workflow.ExecutionRecord
 			token := fmt.Sprintf("tok-%s-%d", rec.ID, e.seq.Add(1))
 			rec.Status = workflow.StatusWaitingCallback
 			rec.TaskToken = token
+			timeout := e.defaultCallbackTimeout
+			if st.TimeoutSeconds > 0 {
+				timeout = time.Duration(st.TimeoutSeconds) * time.Second
+			}
+			if timeout > 0 {
+				dl := time.Now().UTC().Add(timeout)
+				rec.CallbackDeadline = &dl
+			}
 			event := map[string]any{
 				"executionId": rec.ID,
 				"taskToken":   token,
@@ -302,8 +409,10 @@ func (e *Engine) executeState(ctx context.Context, rec *workflow.ExecutionRecord
 			if err := e.pubsub.PublishEvent(ctx, st.Topic, event); err != nil {
 				rec.Status = workflow.StatusRunning
 				rec.TaskToken = ""
+				rec.CallbackDeadline = nil
 				return "", nil, false, err
 			}
+			e.trackWaiting(rec.ID)
 			return "", nil, true, nil
 		}
 		out, err := e.invokeTaskWithRetry(ctx, st, input)
@@ -354,7 +463,33 @@ func (e *Engine) invokeTaskWithRetry(ctx context.Context, st workflow.StateSpec,
 	return nil, lastErr
 }
 
+func (e *Engine) validateTaskURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("invalid task resource URL %q: only http/https schemes are allowed", rawURL)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("invalid task resource URL %q: missing host", rawURL)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("blocked SSRF target %q: link-local/unspecified IP is disallowed", rawURL)
+		}
+		if !e.allowLocalTasks && ip.IsLoopback() {
+			return fmt.Errorf("blocked SSRF target %q: loopback IP is disallowed", rawURL)
+		}
+	}
+	if !e.allowLocalTasks && strings.EqualFold(host, "localhost") {
+		return fmt.Errorf("blocked SSRF target %q: localhost is disallowed", rawURL)
+	}
+	return nil
+}
+
 func (e *Engine) invokeHTTP(ctx context.Context, st workflow.StateSpec, payload json.RawMessage) (json.RawMessage, error) {
+	if err := e.validateTaskURL(st.Resource); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, st.Resource, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
@@ -524,6 +659,16 @@ func (e *Engine) saveExecution(ctx context.Context, rec *workflow.ExecutionRecor
 	return e.store.SaveState(ctx, executionKeyPrefix+rec.ID, rec)
 }
 
+func (e *Engine) saveExecutionWithETag(ctx context.Context, rec *workflow.ExecutionRecord, etag string) error {
+	rec.UpdatedAt = time.Now().UTC()
+	return e.store.SaveStateWithETag(ctx, executionKeyPrefix+rec.ID, rec, etag)
+}
+
+func redactExecution(rec workflow.ExecutionRecord) workflow.ExecutionRecord {
+	rec.TaskToken = ""
+	return rec
+}
+
 // Handler returns the HTTP handler for the orchestration engine.
 func (e *Engine) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -572,7 +717,7 @@ func (e *Engine) handleStartExecution(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, rec)
+	writeJSON(w, http.StatusOK, redactExecution(rec))
 }
 
 func (e *Engine) handleGetExecution(w http.ResponseWriter, r *http.Request) {
@@ -585,7 +730,7 @@ func (e *Engine) handleGetExecution(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "execution not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, rec)
+	writeJSON(w, http.StatusOK, redactExecution(rec))
 }
 
 func (e *Engine) handleCallback(w http.ResponseWriter, r *http.Request) {
@@ -603,7 +748,7 @@ func (e *Engine) handleCallback(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, rec)
+	writeJSON(w, http.StatusOK, redactExecution(rec))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

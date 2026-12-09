@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseFn ControlPlane Portal</title>
+  <style>
+    :root { --bg:#0b1020; --card:#131b31; --border:#253252; --text:#e6edf7; --muted:#93a3bf; --accent:#4f8cff; --ok:#22c55e; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+    header { padding:16px 24px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; }
+    header h1 { margin:0; font-size:18px; }
+    main { max-width:1180px; margin:24px auto; padding:0 20px; display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    .full { grid-column: 1 / -1; }
+    h2 { margin:0 0 12px; font-size:15px; color:var(--accent); }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px; border-bottom:1px solid var(--border); }
+    input, textarea, select { width:100%; padding:8px; margin:6px 0 12px; background:#0b1020; color:var(--text); border:1px solid var(--border); border-radius:6px; font-family:inherit; }
+    button { background:var(--accent); color:#fff; border:none; padding:8px 14px; border-radius:6px; cursor:pointer; font-weight:600; }
+    pre { background:#0b1020; padding:10px; border-radius:8px; border:1px solid var(--border); overflow:auto; font-size:12px; max-height:220px; }
+    .dag { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:10px; }
+    .node { padding:8px 12px; border:1px solid var(--accent); border-radius:8px; background:#0f172a; font-size:12px; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; background:#1e293b; color:var(--ok); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>PulseFn Web Portal</h1>
+    <div>
+      <button onclick="refreshAll()">Refresh</button>
+      <button onclick="reconcileGitOps()">Reconcile GitOps</button>
+    </div>
+  </header>
+  <main>
+    <section class="card">
+      <h2>Functions &amp; Canary Traffic</h2>
+      <table>
+        <thead><tr><th>Name</th><th>Mode</th><th>Image</th><th>Scale</th><th>Traffic</th></tr></thead>
+        <tbody id="fn-rows"></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Online Invoke &amp; Traffic Split</h2>
+      <label>Target URL / Function</label>
+      <input id="inv-url" value="/v1/functions" />
+      <label>Payload / Traffic JSON</label>
+      <textarea id="inv-body" rows="4">{"hello":"pulsefn"}</textarea>
+      <button onclick="sendTest()">Send Request</button>
+      <pre id="inv-out">Ready.</pre>
+    </section>
+
+    <section class="card full">
+      <h2>Step Functions DAG &amp; Execution Inspector</h2>
+      <div style="display:flex; gap:10px;">
+        <input id="wf-name" placeholder="Workflow name (e.g. order-flow)" />
+        <button onclick="loadWorkflow()">Inspect DAG</button>
+      </div>
+      <div id="dag-view" class="dag"></div>
+      <pre id="wf-raw">Enter a workflow name to visualize its state machine.</pre>
+    </section>
+  </main>
+  <script>
+    async function refreshAll() {
+      const r = await fetch('/v1/functions');
+      const d = await r.json();
+      const tbody = document.getElementById('fn-rows');
+      tbody.innerHTML = (d.functions || []).map(f =>
+        `<tr><td>${f.name}</td><td><span class="badge">${f.mode || 'sync'}</span></td><td>${f.image}</td><td>${f.minScale||0}-${f.maxScale||10}</td><td>${(f.traffic||[]).map(t=>`${t.tag||t.revisionName||'latest'}:${t.percent}%`).join(', ') || '100%'}</td></tr>`
+      ).join('');
+    }
+    async function reconcileGitOps() {
+      const r = await fetch('/v1/reconcile', { method: 'POST' });
+      document.getElementById('inv-out').textContent = JSON.stringify(await r.json(), null, 2);
+    }
+    async function sendTest() {
+      const url = document.getElementById('inv-url').value;
+      const body = document.getElementById('inv-body').value;
+      const r = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body });
+      document.getElementById('inv-out').textContent = `HTTP ${r.status}\n` + await r.text();
+    }
+    async function loadWorkflow() {
+      const name = document.getElementById('wf-name').value.trim();
+      if (!name) return;
+      const r = await fetch('/v1/workflows/' + encodeURIComponent(name));
+      const wf = await r.json();
+      document.getElementById('wf-raw').textContent = JSON.stringify(wf, null, 2);
+      const dag = document.getElementById('dag-view');
+      dag.innerHTML = '';
+      if (wf.states) {
+        Object.entries(wf.states).forEach(([k, st]) => {
+          const el = document.createElement('div');
+          el.className = 'node';
+          el.textContent = `${k} (${st.type})${st.next ? ' -> ' + st.next : ''}`;
+          dag.appendChild(el);
+        });
+      }
+    }
+    refreshAll();
+  </script>
+</body>
+</html>

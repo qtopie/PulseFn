@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/qtopierw/cloudnative-devops/pkg/pulsefn"
 	"github.com/qtopierw/cloudnative-devops/pkg/workflow"
@@ -33,7 +34,16 @@ func main() {
 	ctx, cancel := pulsefn.SignalContext()
 	defer cancel()
 
-	if err := pulsefn.RunHTTP(ctx, addr, engine.Handler(), logger); err != nil {
+	engine.StartBackgroundLoops(ctx, 10*time.Second)
+
+	metrics := pulsefn.NewMetricsRegistry()
+	handler := pulsefn.ObservabilityMiddleware("orchestration", metrics,
+		pulsefn.JWTAuthMiddleware(engine.Handler(), pulsefn.AuthConfig{
+			BearerToken: os.Getenv("PULSEFN_AUTH_TOKEN"),
+			JWTSecret:   os.Getenv("PULSEFN_JWT_SECRET"),
+		}),
+	)
+	if err := pulsefn.RunHTTP(ctx, addr, handler, logger); err != nil {
 		logger.Error("orchestration server exited", "err", err)
 		os.Exit(1)
 	}

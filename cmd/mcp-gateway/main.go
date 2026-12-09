@@ -29,7 +29,8 @@ func main() {
 	ctx, cancel := pulsefn.SignalContext()
 	defer cancel()
 
-	if err := pulsefn.RunHTTP(ctx, addr, gw.Handler(), logger); err != nil {
+	handler := pulsefn.AuthMiddleware(gw.Handler(), os.Getenv("PULSEFN_AUTH_TOKEN"))
+	if err := pulsefn.RunHTTP(ctx, addr, handler, logger); err != nil {
 		logger.Error("gateway exited with error", "err", err)
 		os.Exit(1)
 	}

@@ -45,8 +45,9 @@ type APIGatewayHandlerFunc func(ctx context.Context, req APIGatewayProxyRequest)
 
 // NewAPIGatewayHandler adapts an AWS Lambda API Gateway handler into a standard http.Handler.
 func NewAPIGatewayHandler(fn APIGatewayHandlerFunc) http.Handler {
+	const maxLambdaBodyBytes = 4 << 20 // 4 MiB
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		bodyBytes, err := io.ReadAll(r.Body)
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxLambdaBodyBytes))
 		if err != nil {
 			http.Error(w, "failed to read request body", http.StatusBadRequest)
 			return
@@ -95,7 +96,7 @@ func NewAPIGatewayHandler(fn APIGatewayHandlerFunc) http.Handler {
 // DecodeSQSEvent decodes either a native AWS SQSEvent or a Dapr Pub/Sub CloudEvent
 // wrapping an SQSEvent or raw message payload.
 func DecodeSQSEvent(r *http.Request) (SQSEvent, error) {
-	raw, err := io.ReadAll(r.Body)
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		return SQSEvent{}, fmt.Errorf("read body: %w", err)
 	}
